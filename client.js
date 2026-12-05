@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: 'starboard',
+  id: 'dsbot-starboard',
   factory(require) {
     const React = require('react')
 
@@ -2449,7 +2449,7 @@ function useGlobalBoard(active) {
   return [snap, () => setTick((value) => value + 1)]
 }
 
-const KIND = 'starboard:main'
+const KIND = 'dsbot-starboard:main'
 const THEME_KEY = '__dsbotBoardTheme'
 const MOTION_KEY = '__dsbotBoardMotion'
 const SCOPE_KEY = '__dsbotBoardScope'
@@ -2685,7 +2685,7 @@ const boardPlugin = {
       try {
         ctx.slots.inject(slot, () => ctx.slots.register({
           name: slot, id: 'dsbot-board:entry', order: 30,
-          registrant: 'starboard', inject: () => ({}),
+          registrant: 'dsbot-starboard', inject: () => ({}),
         }, BoardEntry))
       } catch (error) {
         mark('apply:entry-fail ' + slot + ' ' + String(error && error.message ? error.message : error))

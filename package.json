@@ -1,5 +1,5 @@
 {
-  "name": "starboard",
+  "name": "dsbot-starboard",
   "version": "0.2.0",
   "private": true,
   "description": "Starboard: a live DS Bot collaboration board for DeepSeek Harness.",
@@ -7,18 +7,19 @@
     "dsh-plugin",
     "ds-bot",
     "dsbot",
+    "dsbot-starboard",
     "collaboration",
     "starboard",
     "viewboard"
   ],
   "license": "MIT",
-  "homepage": "https://github.com/HEKI111/starboard#readme",
+  "homepage": "https://github.com/HEKI111/dsbot-starboard#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/HEKI111/starboard.git"
+    "url": "https://github.com/HEKI111/dsbot-starboard.git"
   },
   "bugs": {
-    "url": "https://github.com/HEKI111/starboard/issues"
+    "url": "https://github.com/HEKI111/dsbot-starboard/issues"
   },
   "type": "module",
   "exports": {

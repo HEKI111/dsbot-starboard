@@ -34,12 +34,12 @@ Starboard不包含任何本地 Bot 名、Bot ID、会话内容或本机路径。
 
 本项目只通过 GitHub Release 分发，不发布 npm。
 
-1. 从 [Releases](https://github.com/HEKI111/starboard/releases) 下载最新的 `starboard-vX.Y.Z.zip`。
+1. 从 [Releases](https://github.com/HEKI111/dsbot-starboard/releases) 下载最新的 `dsbot-starboard-vX.Y.Z.zip`。
 2. 解压到本地目录。
 3. 在 DSH 中安装到目标 profile，例如：
 
 ```bash
-dsh plugin --profile <profile> add /path/to/starboard
+dsh plugin --profile <profile> add /path/to/dsbot-starboard
 ```
 
 `desktop` profile 由 Electron 管理，不能直接用 CLI 安装；这种情况请使用 DSH 插件管理器安装本地 bundle。其他 profile 可按上面的命令安装。

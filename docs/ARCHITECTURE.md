@@ -100,7 +100,7 @@ DS Bot 的 `state` 在数据未变化时可能只返回 `work` / `activity`，�
 | `__dsbotBoardNativeOpened:v4` | 是否已自动打开过右栏 |
 | `__dsbotBoardProbe` | 最近一次取数/注册探针，用于故障排查 |
 
-旧键名继续保留，避免包名从 `@local/dsbot-board` 改为 `starboard` 后重置用户设置。
+旧键名继续保留，避免包名从 `@local/dsbot-board` 改为 `dsbot-starboard` 后重置用户设置。
 
 ## 7. 兼容性契约
 

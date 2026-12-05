@@ -36,9 +36,9 @@ const checks = [
   ['无 9.5px 小字', !has('fontSize: 9.5')],
 
   // ── 正式名与产品名 ──
-  ['正式模块 ID 已内联', has("id: 'starboard'")],
-  ['正式 registrant 已内联', has("registrant: 'starboard'")],
-  ['正式页签 KIND 已内联', has("const KIND = 'starboard:main'")],
+  ['正式模块 ID 已内联', has("id: 'dsbot-starboard'")],
+  ['正式 registrant 已内联', has("registrant: 'dsbot-starboard'")],
+  ['正式页签 KIND 已内联', has("const KIND = 'dsbot-starboard:main'")],
   ['产品名显示为 Starboard', has("'Starboard'") && !has("'星图'")],
   ['单任务高度适配已内联', has('singleTaskFills')],
   ['等待状态保留逻辑已内联', has('preserveStatus && previous && previous.status')],
