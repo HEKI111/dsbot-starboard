@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: 'dsbot-viewboard',
+  id: 'starboard',
   factory(require) {
     const React = require('react')
 
@@ -81,7 +81,7 @@ const GRADIENTS = {"aurora":[[0,"#A4FFB0"],[0.42,"#00F0E4"],[1,"#2E9EF7"]]}
 
     // 视图 + 角色渲染 + 样式文本各自一个作用域，避免同名工具函数互相覆盖。
     const boardViewModule = (function () {
-// Star Map 角色渲染与画布样式。由 .build-client.cjs 内联；不能有 import/export。
+// Starboard 角色渲染与画布样式。由 .build-client.cjs 内联；不能有 import/export。
 
 function characterMarkupOf(shapeId, size) {
   const id = characterShapeId(shapeId)
@@ -203,7 +203,7 @@ function renderCharacter(h, opts) {
   const canBlink = !reducedMotion
   const group = {
     'aria-hidden': 'true',
-    // 星图里角色放大到 29–57px，曲线要抗锯齿才干净（旧像素风的 crispEdges 会出锯齿）
+    // Starboard里角色放大到 29–57px，曲线要抗锯齿才干净（旧像素风的 crispEdges 会出锯齿）
     shapeRendering: 'geometricPrecision',
     transform: 'translate(' + (-r) + ' ' + (-r) + ') scale(' + scale + ')',
   }
@@ -249,7 +249,7 @@ function renderCharacter(h, opts) {
 // 角色眨眼动效的 CSS 由 board-view.js 的 hiveStyleText() 提供（.dsb-eye-blink）。
 
 
-// 星图 · 星轨蜂巢视图。由 .build-client.cjs 内联；不能有 import/export。
+// Starboard · 星轨蜂巢视图。由 .build-client.cjs 内联；不能有 import/export。
 // 宿主只提供 React.createElement，所以整份视图用 h() 手写，不依赖 JSX。
 //
 //   关系  edgesOf       最后一条真实消息的 @ = 派活；synthetic = 等待
@@ -1487,7 +1487,7 @@ function createBoardView(React) {
       h('div', { className: 'dsb-hud__brand' }, h(BrandGlyph, { size: 18 })),
       h('div', null,
         h('div', { className: 'dsb-hud__title' },
-          '星图',
+          'Starboard',
           h('span', {
             className: 'dsb-hud__live',
             'data-stale': stale ? 'true' : 'false',
@@ -2253,7 +2253,7 @@ function buildActiveBoard(snapshot, opts) {
 }
 
 
-// Star Map 外壳与数据接线。由 .build-client.cjs 内联进宿主模块工厂。
+// Starboard 外壳与数据接线。由 .build-client.cjs 内联进宿主模块工厂。
 // 这里不能用 import/export：整段会原样内联。
 
 const mark = (text) => {
@@ -2449,7 +2449,7 @@ function useGlobalBoard(active) {
   return [snap, () => setTick((value) => value + 1)]
 }
 
-const KIND = 'dsbot-viewboard:star-map'
+const KIND = 'starboard:main'
 const THEME_KEY = '__dsbotBoardTheme'
 const MOTION_KEY = '__dsbotBoardMotion'
 const SCOPE_KEY = '__dsbotBoardScope'
@@ -2600,15 +2600,15 @@ function NativeTabTitle(props) {
   },
   React.createElement('span', { style: { display: 'inline-flex', color: 'var(--dsw-alias-text-secondary, rgba(20,20,20,.70))' } },
     React.createElement(BrandMark, { size: 13 })),
-  React.createElement('span', { style: { fontWeight: 600 } }, '星图'))
+  React.createElement('span', { style: { fontWeight: 600 } }, 'Starboard'))
 }
 
 function makeEntry() {
   return function BoardEntry() {
     return React.createElement('button', {
       type: 'button',
-      title: '打开星图',
-      'aria-label': '星图',
+      title: '打开Starboard',
+      'aria-label': 'Starboard',
       'data-dsbot-board-entry': '1',
       onClick: () => {
         try {
@@ -2685,7 +2685,7 @@ const boardPlugin = {
       try {
         ctx.slots.inject(slot, () => ctx.slots.register({
           name: slot, id: 'dsbot-board:entry', order: 30,
-          registrant: 'dsbot-viewboard', inject: () => ({}),
+          registrant: 'starboard', inject: () => ({}),
         }, BoardEntry))
       } catch (error) {
         mark('apply:entry-fail ' + slot + ' ' + String(error && error.message ? error.message : error))
@@ -2711,11 +2711,11 @@ const boardPlugin = {
             kind: KIND,
             keepMounted: true,
             priority: 'extension',
-            title: () => '星图',
+            title: () => 'Starboard',
             guide: [{
               id: KIND,
               order: 45,
-              title: () => '星图',
+              title: () => 'Starboard',
               description: () => '全局查看谁派活给谁、谁在等回执，以及当前消息走到哪',
               icon: (props) => BrandMark({ size: props && props.size ? props.size : 16 }),
             }],

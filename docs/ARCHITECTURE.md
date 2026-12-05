@@ -2,7 +2,7 @@
 
 ## 1. 插件形态
 
-星图是纯前端 DSH 插件：
+Starboard是纯前端 DSH 插件：
 
 - `index.js` 只有空的 `apply()`，没有后端服务。
 - 运行时逻辑全部在 `client.js`。
@@ -100,7 +100,7 @@ DS Bot 的 `state` 在数据未变化时可能只返回 `work` / `activity`，�
 | `__dsbotBoardNativeOpened:v4` | 是否已自动打开过右栏 |
 | `__dsbotBoardProbe` | 最近一次取数/注册探针，用于故障排查 |
 
-旧键名继续保留，避免包名从 `@local/dsbot-board` 改为 `dsbot-viewboard` 后重置用户设置。
+旧键名继续保留，避免包名从 `@local/dsbot-board` 改为 `starboard` 后重置用户设置。
 
 ## 7. 兼容性契约
 
@@ -110,4 +110,4 @@ DS Bot 的 `state` 在数据未变化时可能只返回 `work` / `activity`，�
 - 已核对 DS Bot 0.4.3 与 0.4.6：`state` 的完整/增量回答结构一致，头像派生常量和算法一致。
 - 头像派生算法与宿主 `ds-bot/client.js` 耦合，升级 DS Bot 后必须运行 `.verify-host-look.cjs`。
 - 当前插件只面向 DSH Web UI；独立 DS Bot Desktop App 需要额外的 `dsBot.ui` 适配层。
-- 公开发布前仍应在干净 profile 上做一次“安装 DS Bot → 安装星图 → 读取该 profile 数据”的端到端验证。
+- 公开发布前仍应在干净 profile 上做一次“安装 DS Bot → 安装Starboard → 读取该 profile 数据”的端到端验证。

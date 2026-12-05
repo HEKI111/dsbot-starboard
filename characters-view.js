@@ -1,4 +1,4 @@
-// Star Map 角色渲染与画布样式。由 .build-client.cjs 内联；不能有 import/export。
+// Starboard 角色渲染与画布样式。由 .build-client.cjs 内联；不能有 import/export。
 
 function characterMarkupOf(shapeId, size) {
   const id = characterShapeId(shapeId)
@@ -120,7 +120,7 @@ function renderCharacter(h, opts) {
   const canBlink = !reducedMotion
   const group = {
     'aria-hidden': 'true',
-    // 星图里角色放大到 29–57px，曲线要抗锯齿才干净（旧像素风的 crispEdges 会出锯齿）
+    // Starboard里角色放大到 29–57px，曲线要抗锯齿才干净（旧像素风的 crispEdges 会出锯齿）
     shapeRendering: 'geometricPrecision',
     transform: 'translate(' + (-r) + ' ' + (-r) + ') scale(' + scale + ')',
   }

@@ -1,6 +1,6 @@
 # 贡献指南
 
-感谢你关注星图。提交 Issue 或 Pull Request 前，请先确认改动范围与现有产品语义一致。
+感谢你关注Starboard。提交 Issue 或 Pull Request 前，请先确认改动范围与现有产品语义一致。
 
 ## 本地验证
 
@@ -31,7 +31,7 @@ node .verify-host-look.cjs /path/to/ds-bot/client.js
 
 ## 产品语义
 
-以下行为是星图的核心，不应在不知情的情况下改变：
+以下行为是Starboard的核心，不应在不知情的情况下改变：
 
 - 只显示正在工作或等待协作的 Bot。
 - 空闲 Bot 不上板。

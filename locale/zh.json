@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "星图",
-    "description": "把 DS Bot 团队的实时协作绘制成一张星图：谁在做事、谁在等回执、当前任务如何连接。"
+    "title": "Starboard",
+    "description": "把 DS Bot 团队的实时协作绘制成一张实时关系图：谁在做事、谁在等回执、当前任务如何连接。"
   }
 }

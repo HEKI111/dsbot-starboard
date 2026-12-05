@@ -1,4 +1,4 @@
-// Star Map 外壳与数据接线。由 .build-client.cjs 内联进宿主模块工厂。
+// Starboard 外壳与数据接线。由 .build-client.cjs 内联进宿主模块工厂。
 // 这里不能用 import/export：整段会原样内联。
 
 const mark = (text) => {
@@ -194,7 +194,7 @@ function useGlobalBoard(active) {
   return [snap, () => setTick((value) => value + 1)]
 }
 
-const KIND = 'dsbot-viewboard:star-map'
+const KIND = 'starboard:main'
 const THEME_KEY = '__dsbotBoardTheme'
 const MOTION_KEY = '__dsbotBoardMotion'
 const SCOPE_KEY = '__dsbotBoardScope'
@@ -345,15 +345,15 @@ function NativeTabTitle(props) {
   },
   React.createElement('span', { style: { display: 'inline-flex', color: 'var(--dsw-alias-text-secondary, rgba(20,20,20,.70))' } },
     React.createElement(BrandMark, { size: 13 })),
-  React.createElement('span', { style: { fontWeight: 600 } }, '星图'))
+  React.createElement('span', { style: { fontWeight: 600 } }, 'Starboard'))
 }
 
 function makeEntry() {
   return function BoardEntry() {
     return React.createElement('button', {
       type: 'button',
-      title: '打开星图',
-      'aria-label': '星图',
+      title: '打开Starboard',
+      'aria-label': 'Starboard',
       'data-dsbot-board-entry': '1',
       onClick: () => {
         try {
@@ -430,7 +430,7 @@ const boardPlugin = {
       try {
         ctx.slots.inject(slot, () => ctx.slots.register({
           name: slot, id: 'dsbot-board:entry', order: 30,
-          registrant: 'dsbot-viewboard', inject: () => ({}),
+          registrant: 'starboard', inject: () => ({}),
         }, BoardEntry))
       } catch (error) {
         mark('apply:entry-fail ' + slot + ' ' + String(error && error.message ? error.message : error))
@@ -456,11 +456,11 @@ const boardPlugin = {
             kind: KIND,
             keepMounted: true,
             priority: 'extension',
-            title: () => '星图',
+            title: () => 'Starboard',
             guide: [{
               id: KIND,
               order: 45,
-              title: () => '星图',
+              title: () => 'Starboard',
               description: () => '全局查看谁派活给谁、谁在等回执，以及当前消息走到哪',
               icon: (props) => BrandMark({ size: props && props.size ? props.size : 16 }),
             }],

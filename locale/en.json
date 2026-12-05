@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Star Map",
-    "description": "Draws the DS Bot team's live collaboration as a star map: who is working, who is waiting, and how current tasks connect."
+    "title": "Starboard",
+    "description": "Draws the DS Bot team's live collaboration as a starboard: who is working, who is waiting, and how current tasks connect."
   }
 }

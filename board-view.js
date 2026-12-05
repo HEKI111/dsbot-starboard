@@ -1,4 +1,4 @@
-// 星图 · 星轨蜂巢视图。由 .build-client.cjs 内联；不能有 import/export。
+// Starboard · 星轨蜂巢视图。由 .build-client.cjs 内联；不能有 import/export。
 // 宿主只提供 React.createElement，所以整份视图用 h() 手写，不依赖 JSX。
 //
 //   关系  edgesOf       最后一条真实消息的 @ = 派活；synthetic = 等待
@@ -1236,7 +1236,7 @@ function createBoardView(React) {
       h('div', { className: 'dsb-hud__brand' }, h(BrandGlyph, { size: 18 })),
       h('div', null,
         h('div', { className: 'dsb-hud__title' },
-          '星图',
+          'Starboard',
           h('span', {
             className: 'dsb-hud__live',
             'data-stale': stale ? 'true' : 'false',

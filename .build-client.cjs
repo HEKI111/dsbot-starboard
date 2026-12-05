@@ -26,7 +26,7 @@ const activeData = inline('active-data.js')
 const ui = read('ui.js')
 
 const out = `window.__ModuleLoader__.load({
-  id: 'dsbot-viewboard',
+  id: 'starboard',
   factory(require) {
     const React = require('react')
 
