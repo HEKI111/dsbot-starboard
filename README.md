@@ -1,6 +1,6 @@
 # Starboard
 
-Starboard是一个运行在 DeepSeek Harness（DSH）中的 DS Bot 协作看板插件。它把团队当前的实时协作状态绘制成一张Starboard：谁在工作、谁在等谁、哪些 Bot 正在围绕同一个任务协作。
+Starboard 是一个运行在 DeepSeek Harness（DSH）中的 DS Bot 协作看板插件。它把团队当前的实时协作状态绘制成一张实时关系图：谁在工作、谁在等谁、哪些 Bot 正在围绕同一个任务协作。
 
 它不是聊天记录页，也不是所有 Bot 的静态名录。只有正在工作或等待协作的 Bot 会出现；独立任务会分开呈现，历史关系不会混入当前任务。
 
@@ -10,9 +10,20 @@ Starboard是一个运行在 DeepSeek Harness（DSH）中的 DS Bot 协作看板�
 - 按任务成簇：同房、私聊派活和等待关系连成独立图簇。
 - 当前关系表达：只绘制当前派活与等待回执，不绘制历史边。
 - 原生 Bot 形象：与 DS Bot 宿主使用同一套头像派生算法，不使用首字母兜底。
-- 直接进入会话：点击Starboard节点打开对应 Bot 会话。
+- 直接进入会话：点击 Starboard 节点打开对应 Bot 会话。
 - 深浅色主题、动效开关、窄栏适配与键盘可访问性。
 - 双入口：会话头部、输入框右侧，以及 DSH 原生右侧栏。
+
+## 先安装 DS Bot
+
+Starboard 是 DS Bot 的插件，不是独立应用。请先安装并启用 DS Bot：
+
+- **官网桌面版**：从 [dsbot.app](https://dsbot.app) 下载 Windows、macOS 或 Linux 桌面版；桌面版已内置 DSH。
+- **DSH 插件市场**：在 DSH 的插件管理器中搜索 `ds-bot`，安装并启用。DSH Desktop 的路径是 **Plugins → Add plugin**。
+
+安装 DS Bot 后，请至少配置一个可用模型，并确认当前使用的是 DSH Web GUI / desktop profile。
+
+> 支持范围：Starboard 当前面向 DSH Web UI / desktop profile 中的 DS Bot 插件形态，不直接覆盖 DS Bot 官网独立桌面版的原生 UI。
 
 ## 运行环境
 
@@ -22,21 +33,21 @@ Starboard是一个运行在 DeepSeek Harness（DSH）中的 DS Bot 协作看板�
 
 ## 数据来源与隐私
 
-Starboard不包含任何本地 Bot 名、Bot ID、会话内容或本机路径。安装后，它读取的是**当前宿主 DS Bot 自己的**同源 `POST /api/bot` 数据：
+Starboard 不包含任何本地 Bot 名、Bot ID、会话内容或本机路径。安装后，它读取的是**当前宿主 DS Bot 自己的**同源 `POST /api/bot` 数据：
 
 - `state`：当前 Bot、房间、实时 work/activity。
 - `room-chat`：活跃群聊的最近上下文。
 - `chat`：活跃私聊的最近上下文。
 
-因此其他用户安装 DS Bot 后再安装Starboard，Starboard会直接结合他们自己的 DS Bot 数据，而不是读取开发者的数据。插件不会向外部服务发送这些数据；持久化只使用浏览器 localStorage 保存主题、动效、筛选和右栏打开状态。
+因此其他用户安装 DS Bot 后再安装 Starboard，Starboard 会直接结合他们自己的 DS Bot 数据，而不是读取开发者的数据。插件不会向外部服务发送这些数据；持久化只使用浏览器 localStorage 保存主题、动效、筛选和右栏打开状态。
 
-## 安装
+## 安装 Starboard
 
 本项目只通过 GitHub Release 分发，不发布 npm。
 
 1. 从 [Releases](https://github.com/HEKI111/dsbot-starboard/releases) 下载最新的 `dsbot-starboard-vX.Y.Z.zip`。
 2. 解压到本地目录。
-3. 在 DSH 中安装到目标 profile，例如：
+3. 在**同一个 DSH profile** 中安装到目标 profile，例如：
 
 ```bash
 dsh plugin --profile <profile> add /path/to/dsbot-starboard
@@ -44,13 +55,13 @@ dsh plugin --profile <profile> add /path/to/dsbot-starboard
 
 `desktop` profile 由 Electron 管理，不能直接用 CLI 安装；这种情况请使用 DSH 插件管理器安装本地 bundle。其他 profile 可按上面的命令安装。
 4. 完全重启 DSH。
-5. 在会话头部或输入框右侧点击Starboard入口；右侧栏会自动出现Starboard页签。
+5. 在会话头部或输入框右侧点击 Starboard 入口；右侧栏会自动出现 Starboard 页签。
 
 如果升级后入口没有出现，先确认插件行已启用，并确认当前运行的是 DSH Web GUI，而不是独立 DS Bot Desktop App 的原生 UI。
 
 ## 使用
 
-- Starboard只显示当前活跃任务参与者。
+- Starboard 只显示当前活跃任务参与者。
 - 同一个任务中的 Bot 会连成一簇；多个独立任务会分区显示。
 - 实线光束表示当前派活，等待光束表示回执关系。
 - 点击节点打开对应 Bot 会话。
@@ -84,7 +95,8 @@ node .verify-host-look.cjs /path/to/ds-bot/client.js
 
 ### 入口不见了
 
-- 确认插件已安装并启用。
+- 确认 DS Bot 已安装并启用。
+- 确认 Starboard 已安装并启用。
 - 确认当前是 DSH Web GUI / desktop profile。
 - 完全重启 DSH，而不是只刷新页面。
 
