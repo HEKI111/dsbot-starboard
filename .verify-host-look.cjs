@@ -75,7 +75,7 @@ check('DEFAULT_SHAPES 与宿主一致', JSON.stringify(local.HOST_DEFAULT_SHAPES
 check('DEFAULT_COLORS 与宿主一致', JSON.stringify(local.HOST_DEFAULT_COLORS) === JSON.stringify(host.DEFAULT_COLORS))
 check('FALLBACK_SHAPE 与宿主一致', local.HOST_FALLBACK_SHAPE === host.FALLBACK_SHAPE)
 
-const ids = ['bot-a', 'bot-b', 'session-12345678-1234-1234-1234-123456789abc', 'HEKI111', 'star-map']
+const ids = ['bot-a', 'bot-b', 'session-12345678-1234-1234-1234-123456789abc', 'example-user', 'star-map']
 for (const id of ids) {
   check('fnv1a ' + id, local.hostFnv1a(id) === host.fnv1a(id))
   check('defaultShape ' + id, local.hostDefaultShape(id) === host.defaultShape(id))

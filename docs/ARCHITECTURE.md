@@ -104,7 +104,10 @@ DS Bot 的 `state` 在数据未变化时可能只返回 `work` / `activity`，�
 
 ## 7. 兼容性契约
 
+- 插件不绑定任何开发者本地 Bot、会话、用户 ID 或文件路径；所有数据来自当前宿主 DS Bot 的同源 `/api/bot`。
 - `sessionId !== botId`，不能把会话 ID 当作 Bot ID。
 - `state.work` / `state.activity` 的字段可能随 DS Bot 版本变化，读取必须带兜底。
+- 已核对 DS Bot 0.4.3 与 0.4.6：`state` 的完整/增量回答结构一致，头像派生常量和算法一致。
 - 头像派生算法与宿主 `ds-bot/client.js` 耦合，升级 DS Bot 后必须运行 `.verify-host-look.cjs`。
 - 当前插件只面向 DSH Web UI；独立 DS Bot Desktop App 需要额外的 `dsBot.ui` 适配层。
+- 公开发布前仍应在干净 profile 上做一次“安装 DS Bot → 安装星图 → 读取该 profile 数据”的端到端验证。

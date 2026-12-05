@@ -17,8 +17,18 @@
 ## 运行环境
 
 - DeepSeek Harness Web GUI / desktop profile。
-- DS Bot 0.4.x；当前已在 DS Bot 0.4.3 上验证。
+- DS Bot 0.4.x；当前已在 DS Bot 0.4.3 上验证，并核对了 DS Bot 0.4.6 的 `state` 合约与头像派生算法。
 - 仅支持 DSH Web UI 插件形态，不直接覆盖独立 DS Bot Desktop App 的原生 UI。
+
+## 数据来源与隐私
+
+星图不包含任何本地 Bot 名、Bot ID、会话内容或本机路径。安装后，它读取的是**当前宿主 DS Bot 自己的**同源 `POST /api/bot` 数据：
+
+- `state`：当前 Bot、房间、实时 work/activity。
+- `room-chat`：活跃群聊的最近上下文。
+- `chat`：活跃私聊的最近上下文。
+
+因此其他用户安装 DS Bot 后再安装星图，星图会直接结合他们自己的 DS Bot 数据，而不是读取开发者的数据。插件不会向外部服务发送这些数据；持久化只使用浏览器 localStorage 保存主题、动效、筛选和右栏打开状态。
 
 ## 安装
 

@@ -41,7 +41,8 @@
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-client-ui-conversation": "*",
-    "@deepseek-ai/dsh-client-ui-sidebar-right": "*"
+    "@deepseek-ai/dsh-client-ui-sidebar-right": "*",
+    "ds-bot": ">=0.4.0"
   },
   "dsh": {
     "bundle": {
