@@ -51,6 +51,10 @@ const HIVE_GAP = 12      // 卡片间距
 const HIVE_PAD_X = 12    // 画布左右内边距
 const HIVE_PAD_Y = 16    // 画布上下内边距合计
 
+function singleTaskFills(naturalTotal, canvasHeight) {
+  return naturalTotal <= canvasHeight - HIVE_PAD_Y + 1
+}
+
 function hiveStyleText() {
   return [
     '.dsb-root { position: relative; height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden;',
@@ -293,6 +297,15 @@ function createBoardView(React) {
     for (const node of group.nodes) byName[node.name] = node
     const out = []
     const seen = {}
+    const waits = group.messages.filter((m) => m.synthetic)
+    for (const m of waits) {
+      const target = byName[(m.to || [])[0]]
+      if (!target || !m.botId) continue
+      const key = m.botId + '>' + target.id
+      if (seen[key]) continue
+      seen[key] = 1
+      out.push({ from: m.botId, to: target.id, kind: 'wait' })
+    }
     const real = group.messages.filter((m) => !m.synthetic)
     const last = real[real.length - 1]
     if (last) {
@@ -305,15 +318,6 @@ function createBoardView(React) {
         seen[key] = 1
         out.push({ from: fromId, to: target.id, kind: 'cur' })
       }
-    }
-    for (const m of group.messages) {
-      if (!m.synthetic) continue
-      const target = byName[(m.to || [])[0]]
-      if (!target || !m.botId) continue
-      const key = m.botId + '>' + target.id
-      if (seen[key]) continue
-      seen[key] = 1
-      out.push({ from: m.botId, to: target.id, kind: 'wait' })
     }
     return out
   }
@@ -1167,7 +1171,7 @@ function createBoardView(React) {
     // 单任务 + 窄面板 + 星团远小于舞台：卡片贴着星团、垂直居中，别让一整块玻璃舱里只飘着两三颗舱体。
     // （宽面板不启用：那里舱体还能按纵向富余放大一档，卡片铺满更气派。）
     const compact = groups.length === 1 && density < 0.999 && !!size.h && naturals.length === 1 && naturals[0] < (size.h - HIVE_PAD_Y) * 0.62
-    const fill = groups.length === 1 && !compact
+    const fill = groups.length === 1 && !compact && singleTaskFills(naturals[0], size.h)
     const cardAvailH = compact ? Math.max(120, naturals[0] - HIVE_HEAD_H) : availH
     const budget = useMemo(() => {
       if (fill || !size.h || groups.length < 2 || !naturals.length) return null
@@ -1440,7 +1444,7 @@ function createBoardView(React) {
   BoardView.__hive = {
     HIVE_MODES, naturalWidthOf, densityOf, chromeDensityOf,
     edgesOf, anglesFor, evenAngles, minSpacing, estimateLabelWidth,
-    resolveLabels, layoutHive, layoutStrip, routeBeam, curveLength, pointAt, collides,
+    resolveLabels, layoutHive, layoutStrip, routeBeam, curveLength, pointAt, collides, singleTaskFills,
   }
   return BoardView
 }

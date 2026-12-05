@@ -73,7 +73,7 @@ function buildActiveBoard(snapshot, opts) {
   const roomById = new Map(rooms.map((room) => [room.id, room]))
   const active = new Map()
 
-  function markActive(botId, info) {
+  function markActive(botId, info, preserveStatus = false) {
     const canonicalId = resolveBoardBotId(botId, botAliases)
     if (!canonicalId || !botById.has(canonicalId)) return
     const previous = active.get(canonicalId)
@@ -81,7 +81,8 @@ function buildActiveBoard(snapshot, opts) {
     for (const [key, value] of Object.entries(info)) {
       if (value !== undefined) next[key] = value
     }
-    if (!next.status) next.status = 'working'
+    if (preserveStatus && previous && previous.status) next.status = previous.status
+    else if (!next.status) next.status = 'working'
     active.set(canonicalId, next)
   }
 
@@ -110,9 +111,9 @@ function buildActiveBoard(snapshot, opts) {
     markActive(botId, { status: status === 'alert' ? 'failed' : status })
   }
   for (const [ownerId, info] of Object.entries(waiting)) {
-    markActive(ownerId, { status: 'waiting' })
-    for (const targetId of listOf(info.bots)) markActive(targetId, { status: 'waiting' })
-    for (const callerId of listOf(info.for)) markActive(callerId, { status: 'waiting' })
+    markActive(ownerId, { status: 'waiting' }, true)
+    for (const targetId of listOf(info.bots)) markActive(targetId, { status: 'working' }, true)
+    for (const callerId of listOf(info.for)) markActive(callerId, { status: 'working' }, true)
   }
 
   if (active.size === 0) {
@@ -207,6 +208,8 @@ function buildActiveBoard(snapshot, opts) {
   function eventBelongsToCurrentWork(event) {
     const time = activeBoardTime(event.time)
     if (time == null) return true
+    const senderStart = event.botId ? activeBoardTime(active.get(event.botId)?.since) : null
+    if (senderStart != null) return time >= senderStart
     const participantIds = [event.botId]
     for (const name of mentionsOf(event.text, botNames)) {
       const botId = activeNameToId.get(name)
@@ -216,7 +219,7 @@ function buildActiveBoard(snapshot, opts) {
       .map((botId) => activeBoardTime(active.get(botId)?.since))
       .filter((value) => value != null)
     if (!startTimes.length) return true
-    return time >= Math.max(...startTimes)
+    return startTimes.some((start) => time >= start)
   }
 
   const relevantEvents = events.filter((event) => {

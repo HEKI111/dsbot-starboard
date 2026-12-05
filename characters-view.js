@@ -1,4 +1,4 @@
-// Signal Fabric 角色砖与画布样式。由 .build-client.cjs 内联；不能有 import/export。
+// Star Map 角色渲染与画布样式。由 .build-client.cjs 内联；不能有 import/export。
 
 function characterMarkupOf(shapeId, size) {
   const id = characterShapeId(shapeId)

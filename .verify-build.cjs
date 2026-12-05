@@ -40,6 +40,10 @@ const checks = [
   ['正式 registrant 已内联', has("registrant: 'dsbot-viewboard'")],
   ['正式页签 KIND 已内联', has("const KIND = 'dsbot-viewboard:star-map'")],
   ['产品名显示为星图', has("'星图'") && !has("'蜂群板'")],
+  ['单任务高度适配已内联', has('singleTaskFills')],
+  ['等待状态保留逻辑已内联', has('preserveStatus && previous && previous.status')],
+  ['发送者工作区间过滤已内联', has('senderStart')],
+  ['显式等待关系优先已内联', has('const waits = group.messages.filter') && source.indexOf('const waits = group.messages.filter') < source.indexOf('const real = group.messages.filter')],
 
   // ── 宿主接线必须保留 ──
   ['原生右栏注册保留', has("ctx.get('sidebarRightTabs')") || has("injected.get('sidebarRightTabs')")],

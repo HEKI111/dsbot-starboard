@@ -81,7 +81,7 @@ const GRADIENTS = {"aurora":[[0,"#A4FFB0"],[0.42,"#00F0E4"],[1,"#2E9EF7"]]}
 
     // 视图 + 角色渲染 + 样式文本各自一个作用域，避免同名工具函数互相覆盖。
     const boardViewModule = (function () {
-// Signal Fabric 角色砖与画布样式。由 .build-client.cjs 内联；不能有 import/export。
+// Star Map 角色渲染与画布样式。由 .build-client.cjs 内联；不能有 import/export。
 
 function characterMarkupOf(shapeId, size) {
   const id = characterShapeId(shapeId)
@@ -301,6 +301,10 @@ const HIVE_HEAD_H = 28   // 任务卡头部高度，与 .dsb-task__head 的盒�
 const HIVE_GAP = 12      // 卡片间距
 const HIVE_PAD_X = 12    // 画布左右内边距
 const HIVE_PAD_Y = 16    // 画布上下内边距合计
+
+function singleTaskFills(naturalTotal, canvasHeight) {
+  return naturalTotal <= canvasHeight - HIVE_PAD_Y + 1
+}
 
 function hiveStyleText() {
   return [
@@ -544,6 +548,15 @@ function createBoardView(React) {
     for (const node of group.nodes) byName[node.name] = node
     const out = []
     const seen = {}
+    const waits = group.messages.filter((m) => m.synthetic)
+    for (const m of waits) {
+      const target = byName[(m.to || [])[0]]
+      if (!target || !m.botId) continue
+      const key = m.botId + '>' + target.id
+      if (seen[key]) continue
+      seen[key] = 1
+      out.push({ from: m.botId, to: target.id, kind: 'wait' })
+    }
     const real = group.messages.filter((m) => !m.synthetic)
     const last = real[real.length - 1]
     if (last) {
@@ -556,15 +569,6 @@ function createBoardView(React) {
         seen[key] = 1
         out.push({ from: fromId, to: target.id, kind: 'cur' })
       }
-    }
-    for (const m of group.messages) {
-      if (!m.synthetic) continue
-      const target = byName[(m.to || [])[0]]
-      if (!target || !m.botId) continue
-      const key = m.botId + '>' + target.id
-      if (seen[key]) continue
-      seen[key] = 1
-      out.push({ from: m.botId, to: target.id, kind: 'wait' })
     }
     return out
   }
@@ -1418,7 +1422,7 @@ function createBoardView(React) {
     // 单任务 + 窄面板 + 星团远小于舞台：卡片贴着星团、垂直居中，别让一整块玻璃舱里只飘着两三颗舱体。
     // （宽面板不启用：那里舱体还能按纵向富余放大一档，卡片铺满更气派。）
     const compact = groups.length === 1 && density < 0.999 && !!size.h && naturals.length === 1 && naturals[0] < (size.h - HIVE_PAD_Y) * 0.62
-    const fill = groups.length === 1 && !compact
+    const fill = groups.length === 1 && !compact && singleTaskFills(naturals[0], size.h)
     const cardAvailH = compact ? Math.max(120, naturals[0] - HIVE_HEAD_H) : availH
     const budget = useMemo(() => {
       if (fill || !size.h || groups.length < 2 || !naturals.length) return null
@@ -1691,7 +1695,7 @@ function createBoardView(React) {
   BoardView.__hive = {
     HIVE_MODES, naturalWidthOf, densityOf, chromeDensityOf,
     edgesOf, anglesFor, evenAngles, minSpacing, estimateLabelWidth,
-    resolveLabels, layoutHive, layoutStrip, routeBeam, curveLength, pointAt, collides,
+    resolveLabels, layoutHive, layoutStrip, routeBeam, curveLength, pointAt, collides, singleTaskFills,
   }
   return BoardView
 }
@@ -1982,7 +1986,7 @@ function buildActiveBoard(snapshot, opts) {
   const roomById = new Map(rooms.map((room) => [room.id, room]))
   const active = new Map()
 
-  function markActive(botId, info) {
+  function markActive(botId, info, preserveStatus = false) {
     const canonicalId = resolveBoardBotId(botId, botAliases)
     if (!canonicalId || !botById.has(canonicalId)) return
     const previous = active.get(canonicalId)
@@ -1990,7 +1994,8 @@ function buildActiveBoard(snapshot, opts) {
     for (const [key, value] of Object.entries(info)) {
       if (value !== undefined) next[key] = value
     }
-    if (!next.status) next.status = 'working'
+    if (preserveStatus && previous && previous.status) next.status = previous.status
+    else if (!next.status) next.status = 'working'
     active.set(canonicalId, next)
   }
 
@@ -2019,9 +2024,9 @@ function buildActiveBoard(snapshot, opts) {
     markActive(botId, { status: status === 'alert' ? 'failed' : status })
   }
   for (const [ownerId, info] of Object.entries(waiting)) {
-    markActive(ownerId, { status: 'waiting' })
-    for (const targetId of listOf(info.bots)) markActive(targetId, { status: 'waiting' })
-    for (const callerId of listOf(info.for)) markActive(callerId, { status: 'waiting' })
+    markActive(ownerId, { status: 'waiting' }, true)
+    for (const targetId of listOf(info.bots)) markActive(targetId, { status: 'working' }, true)
+    for (const callerId of listOf(info.for)) markActive(callerId, { status: 'working' }, true)
   }
 
   if (active.size === 0) {
@@ -2116,6 +2121,8 @@ function buildActiveBoard(snapshot, opts) {
   function eventBelongsToCurrentWork(event) {
     const time = activeBoardTime(event.time)
     if (time == null) return true
+    const senderStart = event.botId ? activeBoardTime(active.get(event.botId)?.since) : null
+    if (senderStart != null) return time >= senderStart
     const participantIds = [event.botId]
     for (const name of mentionsOf(event.text, botNames)) {
       const botId = activeNameToId.get(name)
@@ -2125,7 +2132,7 @@ function buildActiveBoard(snapshot, opts) {
       .map((botId) => activeBoardTime(active.get(botId)?.since))
       .filter((value) => value != null)
     if (!startTimes.length) return true
-    return time >= Math.max(...startTimes)
+    return startTimes.some((start) => time >= start)
   }
 
   const relevantEvents = events.filter((event) => {
@@ -2246,7 +2253,7 @@ function buildActiveBoard(snapshot, opts) {
 }
 
 
-// Signal Fabric 外壳与数据接线。由 .build-client.cjs 内联进宿主模块工厂。
+// Star Map 外壳与数据接线。由 .build-client.cjs 内联进宿主模块工厂。
 // 这里不能用 import/export：整段会原样内联。
 
 const mark = (text) => {

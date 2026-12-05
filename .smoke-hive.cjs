@@ -54,6 +54,8 @@ if (!hive || !hive.layoutHive || !hive.routeBeam || !hive.edgesOf) {
   console.log('FAIL BoardView.__hive 没有暴露布局/布线函数')
   process.exit(1)
 }
+if (hive.singleTaskFills(180, 220) && !hive.singleTaskFills(300, 220)) ok('layout · 单任务超出舞台时保留自然高度')
+else fail('layout · 单任务高度适配判断异常')
 
 // ── A. 样式文本 ──
 const css = api.hiveStyleText()
@@ -103,6 +105,17 @@ const userEdges = hive.edgesOf({
 }).map(edgeKey).join(' ')
 if (userEdges === '__user__>patch:cur') ok('edges · 用户消息走 __user__ 起点')
 else fail('edges · 用户起点异常 [' + userEdges + ']')
+
+const waitPrecedence = hive.edgesOf({
+  id: 'g3', label: 'x', coordId: 'chief',
+  nodes: group.nodes,
+  messages: [
+    { seq: 1, who: 'Worker Bot', botId: 'patch', text: '@Review Bot 帮我', to: ['Review Bot'], synthetic: false },
+    { seq: 2, who: 'Worker Bot', botId: 'patch', text: '', to: ['Review Bot'], synthetic: true },
+  ],
+}).map(edgeKey).join(' ')
+if (waitPrecedence === 'patch>tally:wait') ok('edges · 显式等待关系优先于派活消息')
+else fail('edges · 等待优先级异常 [' + waitPrecedence + ']')
 
 // ── C. 布局不变量 ──
 function podsOf(groupData, L) {

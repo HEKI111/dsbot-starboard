@@ -98,6 +98,38 @@ const waiting = buildActiveBoard({
 check('私聊等待关系把两个 Bot 连成一图', waiting.groups.length === 1 && waiting.groups[0].nodes.length === 2)
 check('等待关系生成 synthetic 等待事件', waiting.groups[0].messages.some((message) => message.synthetic && message.botId === 'bot-a' && message.to.includes('Bot B')))
 
+const liveWait = buildActiveBoard({
+  bots: bots.slice(0, 3),
+  rooms,
+  roomItems: {},
+  botItems: {},
+  work: {
+    bots: { 'bot-b': { since: 1000 }, 'bot-c': { since: 1000 } },
+    rooms: {},
+    waiting: { 'bot-a': { bots: ['bot-b'], for: ['bot-c'], waits: [] } },
+  },
+  activity: { 'bot-b': 'thinking', 'bot-c': 'working' },
+})
+const liveWaitNodes = Object.fromEntries(liveWait.nodes.map((node) => [node.id, node]))
+check('等待目标保留工作/思考状态', liveWaitNodes['bot-b'].activeStatus === 'thinking' && liveWaitNodes['bot-c'].activeStatus === 'working')
+check('只有实际等待者计入 waiting', liveWaitNodes['bot-a'].activeStatus === 'waiting' && liveWait.waitingCount === 1)
+
+const handoffBeforeRecipientStart = buildActiveBoard({
+  bots: bots.slice(0, 2),
+  rooms,
+  roomItems: {},
+  botItems: {
+    'bot-a': [{ id: 'handoff', kind: 'bot', botId: 'bot-a', name: 'Bot A', text: '@Bot B 接任务', time: 1500 }],
+  },
+  work: {
+    bots: { 'bot-a': { since: 1000 }, 'bot-b': { since: 2000 } },
+    rooms: {},
+    waiting: {},
+  },
+  activity: {},
+})
+check('派活消息按发送者工作区间保留', handoffBeforeRecipientStart.groups.length === 1 && handoffBeforeRecipientStart.nodes.some((node) => node.id === 'bot-b') && handoffBeforeRecipientStart.messages.some((message) => message.text === '@Bot B 接任务'))
+
 const waitChain = buildActiveBoard({
   bots: bots.slice(0, 3),
   rooms,

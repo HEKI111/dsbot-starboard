@@ -1,4 +1,4 @@
-// Signal Fabric 外壳与数据接线。由 .build-client.cjs 内联进宿主模块工厂。
+// Star Map 外壳与数据接线。由 .build-client.cjs 内联进宿主模块工厂。
 // 这里不能用 import/export：整段会原样内联。
 
 const mark = (text) => {

@@ -39,10 +39,10 @@
 3. 在 DSH 中安装到目标 profile，例如：
 
 ```bash
-dsh plugin --profile desktop add /path/to/dsbot-viewboard
+dsh plugin --profile <profile> add /path/to/dsbot-viewboard
 ```
 
-也可以使用 DSH 插件管理器安装本地 bundle 目录。
+`desktop` profile 由 Electron 管理，不能直接用 CLI 安装；这种情况请使用 DSH 插件管理器安装本地 bundle。其他 profile 可按上面的命令安装。
 4. 完全重启 DSH。
 5. 在会话头部或输入框右侧点击星图入口；右侧栏会自动出现星图页签。
 
