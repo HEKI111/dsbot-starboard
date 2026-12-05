@@ -23,14 +23,14 @@ Starboard 是 DS Bot 的插件，不是独立应用。请先安装并启用 DS B
 
 安装 DS Bot 后，请至少配置一个可用模型，并确认当前使用的是 DSH Web GUI / desktop profile。
 
-> 支持范围：Starboard 当前面向 DSH Web UI / desktop profile 中的 DS Bot 插件形态，不直接覆盖 DS Bot 官网独立桌面版的原生 UI。你当前使用的 DSH Desktop（DeepSeek Harness.exe）属于支持环境。
+> 支持范围：Starboard 支持 DSH Desktop / DSH Web GUI 中的 DS Bot 插件，也支持 DS Bot 官网独立桌面版的 `dsBot.ui` 插件形态。
 
 ## 运行环境
 
 - 支持 **DSH Desktop（DeepSeek Harness.exe）的 desktop profile + DS Bot 插件**。
 - 支持 **DSH Web GUI + DS Bot 插件**。
+- 支持 **DS Bot Desktop App 0.4.7+** 的 `dsBot.ui` 插件形态。
 - DS Bot 0.4.x；当前已在 DS Bot 0.4.3 上验证，并核对了 DS Bot 0.4.6 的 `state` 合约与头像派生算法。
-- 不支持 DS Bot 官网独立桌面版的原生 UI。
 
 ## 数据来源与隐私
 
@@ -58,7 +58,18 @@ dsh plugin --profile <profile> add /path/to/dsbot-starboard
 4. 完全重启 DSH。
 5. 在会话头部或输入框右侧点击 Starboard 入口；右侧栏会自动出现 Starboard 页签。
 
-如果升级后入口没有出现，先确认插件行已启用，并确认当前运行的是 DSH Web GUI，而不是独立 DS Bot Desktop App 的原生 UI。
+如果升级后入口没有出现，先确认 DS Bot 与 Starboard 都已安装并启用，然后完全重启 DSH 或 DS Bot Desktop App。
+
+## DS Bot Desktop App
+
+DS Bot Desktop App 使用独立的 `dsBot.ui` 插件入口，但复用同一套 Starboard 数据与视图：
+
+- **Bundle 安装**：在 DS Bot Desktop App 的插件管理中安装同一个 `dsbot-starboard` bundle，`dsBot.ui` 会自动加载。
+- **Drop-in 安装**：把本包的 `ui/` 目录复制到 `<DSH_HOME>/ui-plugins/dsbot-starboard/`。
+- **打开方式**：按 `Ctrl + Shift + \\` 打开右栏，点「新标签页」→「Starboard」。
+- **会话跳转**：点击星图节点会通过 Desktop App 的 `actions.openSession` 打开对应 Bot。
+
+已在 DS Bot Desktop App 0.4.7 的隔离 profile 中验证：插件加载、右栏页签、活跃任务成图和节点跳转均正常。
 
 ## 使用
 

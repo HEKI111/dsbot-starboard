@@ -1,0 +1,5 @@
+{
+  "id": "dsbot-starboard",
+  "name": "Starboard",
+  "entry": "./index.js"
+}

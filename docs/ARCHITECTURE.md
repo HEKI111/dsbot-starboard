@@ -102,12 +102,25 @@ DS Bot 的 `state` 在数据未变化时可能只返回 `work` / `activity`，�
 
 旧键名继续保留，避免包名从 `@local/dsbot-board` 改为 `dsbot-starboard` 后重置用户设置。
 
-## 7. 兼容性契约
+## 7. DS Bot Desktop 适配
+
+DS Bot Desktop App 不挂载 DSH Web 客户端，因此包内额外提供 `dsBot.ui` 入口：
+
+- `desktop-adapter.js`：把 DSH 槽位接线替换为 `ctx.slot('sidebar.right.pane.tab', ...)`。
+- `ui/index.js`：由 `.build-desktop.cjs` 从同一套数据层与视图源码生成。
+- `ui/manifest.json`：支持 drop-in 到 `<DSH_HOME>/ui-plugins/dsbot-starboard/`。
+- 主题通过 `--bt-*` 令牌映射到 Starboard 的 `--dsb-*` 变量。
+- 会话跳转使用 Desktop App 传入的 `actions.openSession`。
+- Desktop 的 React 服务没有 `useLayoutEffect` 时，适配层回退到 `useEffect`。
+
+已在 DS Bot Desktop App 0.4.7 的隔离 profile 中验证：`dsBot.ui` 加载、右栏 Starboard 页签、2 个活跃 Bot 成图、节点点击跳转会话均正常。
+
+## 8. 兼容性契约
 
 - 插件不绑定任何开发者本地 Bot、会话、用户 ID 或文件路径；所有数据来自当前宿主 DS Bot 的同源 `/api/bot`。
 - `sessionId !== botId`，不能把会话 ID 当作 Bot ID。
 - `state.work` / `state.activity` 的字段可能随 DS Bot 版本变化，读取必须带兜底。
 - 已核对 DS Bot 0.4.3 与 0.4.6：`state` 的完整/增量回答结构一致，头像派生常量和算法一致。
 - 头像派生算法与宿主 `ds-bot/client.js` 耦合，升级 DS Bot 后必须运行 `.verify-host-look.cjs`。
-- 当前插件只面向 DSH Web UI；独立 DS Bot Desktop App 需要额外的 `dsBot.ui` 适配层。
+- 插件同时支持 DSH Web UI / DSH Desktop 和 DS Bot Desktop App 的 `dsBot.ui` 形态；两套入口复用同一份数据与视图源码。
 - 公开发布前仍应在干净 profile 上做一次“安装 DS Bot → 安装Starboard → 读取该 profile 数据”的端到端验证。

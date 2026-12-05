@@ -1,6 +1,6 @@
 # 贡献指南
 
-感谢你关注Starboard。提交 Issue 或 Pull Request 前，请先确认改动范围与现有产品语义一致。
+感谢你关注 Starboard。提交 Issue 或 Pull Request 前，请先确认改动范围与现有产品语义一致。
 
 ## 本地验证
 
@@ -11,6 +11,8 @@ npm run build
 npm run check
 npm test
 ```
+
+`npm run build` 会同时生成 DSH Web 的 `client.js` 和 DS Bot Desktop 的 `ui/index.js`；修改桌面适配层后必须跑 `.smoke-desktop.cjs`。
 
 如果本机有 DS Bot：
 
@@ -31,7 +33,7 @@ node .verify-host-look.cjs /path/to/ds-bot/client.js
 
 ## 产品语义
 
-以下行为是Starboard的核心，不应在不知情的情况下改变：
+以下行为是 Starboard 的核心，不应在不知情的情况下改变：
 
 - 只显示正在工作或等待协作的 Bot。
 - 空闲 Bot 不上板。

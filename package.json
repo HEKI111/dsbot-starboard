@@ -33,12 +33,15 @@
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
-    "icon.svg"
+    "icon.svg",
+    "ui/index.js",
+    "ui/manifest.json"
   ],
   "scripts": {
-    "build": "node .build-client.cjs",
-    "check": "node --check client.js",
-    "test": "node .smoke-hive.cjs && node .smoke-active.cjs && node .smoke-global.cjs && node .smoke-mention.cjs && node .verify-build.cjs"
+    "build": "node .build-client.cjs && node .build-desktop.cjs",
+    "build:desktop": "node .build-desktop.cjs",
+    "check": "node --check client.js && node --check ui/index.js",
+    "test": "node .smoke-hive.cjs && node .smoke-active.cjs && node .smoke-global.cjs && node .smoke-mention.cjs && node .smoke-desktop.cjs && node .verify-build.cjs"
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-client-ui-conversation": "*",
@@ -55,6 +58,12 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-conversation"
       ]
+    }
+  },
+  "dsBot": {
+    "ui": {
+      "entry": "./ui/index.js",
+      "name": "Starboard"
     }
   }
 }

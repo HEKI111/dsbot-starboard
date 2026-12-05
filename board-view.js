@@ -1348,10 +1348,10 @@ function createBoardView(React) {
   function BoardView(props) {
     const {
       phase, message, board, bots, failed, lastChecked, lastUpdated,
-      themeName, onToggleTheme, motionOn, onToggleMotion,
+      themeName, themeVars, onToggleTheme, motionOn, onToggleMotion,
       scope, onSelectScope, onRetry, onOpenSession,
     } = props
-    const vars = HIVE_VARS[themeName] || HIVE_VARS.dark
+    const vars = Object.assign({}, HIVE_VARS[themeName] || HIVE_VARS.dark, themeVars || {})
     // 面板宽度 → 外围 chrome 密度：侧栏拖窄时 HUD / 页签 / 待机坞 / 卡片圆角一起收紧
     const rootRef = useRef(null)
     const [panelW, setPanelW] = useState(0)

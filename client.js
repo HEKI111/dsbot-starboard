@@ -1599,10 +1599,10 @@ function createBoardView(React) {
   function BoardView(props) {
     const {
       phase, message, board, bots, failed, lastChecked, lastUpdated,
-      themeName, onToggleTheme, motionOn, onToggleMotion,
+      themeName, themeVars, onToggleTheme, motionOn, onToggleMotion,
       scope, onSelectScope, onRetry, onOpenSession,
     } = props
-    const vars = HIVE_VARS[themeName] || HIVE_VARS.dark
+    const vars = Object.assign({}, HIVE_VARS[themeName] || HIVE_VARS.dark, themeVars || {})
     // 面板宽度 → 外围 chrome 密度：侧栏拖窄时 HUD / 页签 / 待机坞 / 卡片圆角一起收紧
     const rootRef = useRef(null)
     const [panelW, setPanelW] = useState(0)
@@ -2287,7 +2287,11 @@ async function askApi(endpoint, payload) {
   }
 }
 
-const BoardView = createBoardView(React)
+let BoardView = null
+function ensureBoardView() {
+  if (!BoardView) BoardView = createBoardView(React)
+  return BoardView
+}
 
 function BrandMark({ size = 18 }) {
   return React.createElement('svg', {
@@ -2464,6 +2468,7 @@ function hostTheme() {
     if (attr === 'light' || attr === 'dark') return attr
     if (root.classList.contains('dark') || root.classList.contains('dsw-dark')) return 'dark'
     if (root.classList.contains('light') || root.classList.contains('dsw-light')) return 'light'
+    if (document.body && document.body.hasAttribute('data-ds-dark-theme')) return 'dark'
     if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) return 'light'
   } catch (error) { /* 读不到就按深色 */ }
   return 'dark'
@@ -2506,7 +2511,10 @@ function useBoardTheme() {
     const observer = typeof MutationObserver !== 'undefined'
       ? new MutationObserver(followHost)
       : null
-    if (observer) observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-dsw-theme'] })
+    if (observer) {
+      observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-dsw-theme'] })
+      if (document.body) observer.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-ds-dark-theme'] })
+    }
     if (media && media.addEventListener) media.addEventListener('change', followHost)
 
     return () => {
@@ -2540,7 +2548,7 @@ function readScope() {
 }
 
 // 薄壳：只负责取数、主题/动效/筛选状态与宿主接线，视觉全部交给 BoardView。
-function BoardBody({ active, themeName, onToggleTheme }) {
+function BoardBody({ active, themeName, onToggleTheme, themeVars, onOpenSession }) {
   const [snap, refresh] = useGlobalBoard(active)
   const [motionOn, toggleMotion] = useBoardMotion()
   const [scope, setScope] = React.useState(readScope)
@@ -2572,13 +2580,14 @@ function BoardBody({ active, themeName, onToggleTheme }) {
     lastChecked: snap.lastChecked,
     lastUpdated: snap.lastUpdated,
     themeName,
+    themeVars,
     onToggleTheme,
     motionOn,
     onToggleMotion: toggleMotion,
     scope,
     onSelectScope: selectScope,
     onRetry: refresh,
-    onOpenSession: openBotSession,
+    onOpenSession: onOpenSession || openBotSession,
   })
 }
 
@@ -2662,6 +2671,7 @@ const boardPlugin = {
   apply(ctx) {
     mark('apply')
     ensureBoardChromeStyle()
+    ensureBoardView()
 
     const workspace = (() => {
       try { return ctx.get('uiWorkspace') } catch (error) { return undefined }
