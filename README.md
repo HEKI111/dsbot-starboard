@@ -23,13 +23,14 @@ Starboard 是 DS Bot 的插件，不是独立应用。请先安装并启用 DS B
 
 安装 DS Bot 后，请至少配置一个可用模型，并确认当前使用的是 DSH Web GUI / desktop profile。
 
-> 支持范围：Starboard 当前面向 DSH Web UI / desktop profile 中的 DS Bot 插件形态，不直接覆盖 DS Bot 官网独立桌面版的原生 UI。
+> 支持范围：Starboard 当前面向 DSH Web UI / desktop profile 中的 DS Bot 插件形态，不直接覆盖 DS Bot 官网独立桌面版的原生 UI。你当前使用的 DSH Desktop（DeepSeek Harness.exe）属于支持环境。
 
 ## 运行环境
 
-- DeepSeek Harness Web GUI / desktop profile。
+- 支持 **DSH Desktop（DeepSeek Harness.exe）的 desktop profile + DS Bot 插件**。
+- 支持 **DSH Web GUI + DS Bot 插件**。
 - DS Bot 0.4.x；当前已在 DS Bot 0.4.3 上验证，并核对了 DS Bot 0.4.6 的 `state` 合约与头像派生算法。
-- 仅支持 DSH Web UI 插件形态，不直接覆盖独立 DS Bot Desktop App 的原生 UI。
+- 不支持 DS Bot 官网独立桌面版的原生 UI。
 
 ## 数据来源与隐私
 
