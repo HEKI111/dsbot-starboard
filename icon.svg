@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Swarm board">
+  <g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+    <path d="M32 18v10M32 28l-13 9M32 28l13 9"/>
+    <path d="M19 37v9M45 37v9"/>
+  </g>
+  <circle cx="32" cy="14" r="5" fill="currentColor"/>
+  <circle cx="19" cy="50" r="4.2" fill="currentColor"/>
+  <circle cx="45" cy="50" r="4.2" fill="currentColor"/>
+  <circle cx="32" cy="30" r="3.4" fill="currentColor"/>
+</svg>

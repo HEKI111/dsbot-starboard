@@ -1,0 +1,58 @@
+{
+  "name": "dsbot-viewboard",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Star Map: a live DS Bot collaboration board for DeepSeek Harness.",
+  "keywords": [
+    "dsh-plugin",
+    "ds-bot",
+    "dsbot",
+    "collaboration",
+    "star-map",
+    "viewboard"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/HEKI111/dsbot-viewboard#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/HEKI111/dsbot-viewboard.git"
+  },
+  "bugs": {
+    "url": "https://github.com/HEKI111/dsbot-viewboard/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "scripts": {
+    "build": "node .build-client.cjs",
+    "check": "node --check client.js",
+    "test": "node .smoke-hive.cjs && node .smoke-active.cjs && node .smoke-global.cjs && node .smoke-mention.cjs && node .verify-build.cjs"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-client-ui-conversation": "*",
+    "@deepseek-ai/dsh-client-ui-sidebar-right": "*"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

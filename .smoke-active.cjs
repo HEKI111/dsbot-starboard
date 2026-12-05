@@ -1,0 +1,149 @@
+// 活跃任务视图回归：空闲 Bot 不上板、同任务成图、独立任务分开、等待关系保留。
+const { loadDataModules } = require('./.test-harness.cjs')
+const { buildActiveBoard, activeRoomIdsOf, activeBotIdsOf, boardBaseFromState } = loadDataModules()
+
+let failures = 0
+const check = (label, ok, detail = '') => {
+  console.log((ok ? 'PASS ' : 'FAIL ') + label + (detail ? ' · ' + detail : ''))
+  if (!ok) failures++
+}
+
+const bots = [
+  { id: 'bot-a', name: 'Bot A', avatar: { shape: 'whale' } },
+  { id: 'bot-b', name: 'Bot B', avatar: { shape: 'bear' } },
+  { id: 'bot-c', name: 'Bot C', avatar: { shape: 'moon' } },
+  { id: 'bot-idle', name: 'Idle Bot', avatar: { shape: 'star' } },
+]
+const rooms = [
+  { id: 'room-1', name: 'Room One', admin: 'bot-a' },
+  { id: 'room-2', name: 'Room Two', admin: 'bot-c' },
+]
+const roomItems = {
+  'room-1': [
+    { id: '1', kind: 'user', text: '@Bot A 开始', time: 1 },
+    { id: '2', kind: 'bot', botId: 'bot-a', name: 'Bot A', text: '@Bot B 处理', time: 2 },
+    { id: '3', kind: 'bot', botId: 'bot-b', name: 'Bot B', text: '收到', time: 3 },
+  ],
+  'room-2': [{ id: '4', kind: 'bot', botId: 'bot-c', name: 'Bot C', text: '独立任务', time: 4 }],
+}
+const botItems = { 'bot-idle': [{ id: '5', kind: 'bot', botId: 'bot-idle', name: 'Idle Bot', text: '历史消息', time: 0 }] }
+
+const idle = buildActiveBoard({ bots, rooms, roomItems, botItems, work: {}, activity: {} })
+check('没有活跃 work 时图为空', idle.groups.length === 0 && idle.nodes.length === 0)
+
+const fullBase = boardBaseFromState({ bots, rooms }, null)
+const unchangedBase = boardBaseFromState({
+  unchanged: true,
+  activity: { 'bot-a': 'working' },
+  work: { bots: { 'bot-a': { since: 1 } }, rooms: {}, waiting: {} },
+}, fullBase)
+const afterUnchanged = buildActiveBoard({
+  ...unchangedBase,
+  roomItems,
+  botItems,
+  work: { bots: { 'bot-a': { since: 1 } }, rooms: {}, waiting: {} },
+  activity: { 'bot-a': 'working' },
+})
+check('unchanged 轮询保留完整 Bot/房间清单', unchangedBase.bots === bots && unchangedBase.rooms === rooms)
+check('unchanged 轮询后活跃 Bot 仍留在图中', afterUnchanged.groups.length === 1 && afterUnchanged.nodes.some((node) => node.id === 'bot-a'))
+
+const one = buildActiveBoard({
+  bots, rooms, roomItems, botItems,
+  work: { bots: { 'bot-a': { status: 'working' } }, rooms: {}, waiting: {} },
+  activity: {},
+})
+check('单个活跃 Bot 单独成图', one.groups.length === 1 && one.groups[0].nodes.length === 1)
+
+const multi = buildActiveBoard({
+  bots, rooms, roomItems, botItems,
+  work: {
+    bots: { 'bot-a': { roomId: 'room-1' }, 'bot-c': { roomId: 'room-2' } },
+    rooms: { 'room-1': [{ botId: 'bot-a' }, { botId: 'bot-b' }], 'room-2': [{ botId: 'bot-c' }] },
+    waiting: {},
+  },
+  activity: {},
+})
+check('同房协作 Bot 归到一图', multi.groups.length === 2 && multi.groups.find((group) => group.id === 'room:room-1').nodes.some((node) => node.id === 'bot-b'))
+check('独立任务分成不同图簇', multi.groups.length === 2 && multi.groups.every((group) => group.nodes.length <= 3))
+check('空闲 Bot 不上板', !multi.nodes.some((node) => node.id === 'bot-idle'))
+check('活跃房间按需取数', activeRoomIdsOf({ bots: { 'bot-a': { roomId: 'room-1' } }, rooms: { 'room-2': [] }, activeRooms: [], waiting: {} }).includes('room-1'))
+check('活跃 Bot 按需取数', activeBotIdsOf({ bots: { 'bot-a': {} }, rooms: { 'room-1': [{ botId: 'bot-b' }] }, waiting: { 'bot-c': { bots: ['bot-idle'] } } }, {}).includes('bot-idle'))
+
+const prefixedBots = bots.map((bot) => ({ ...bot, id: 'session-' + bot.id }))
+const prefixed = buildActiveBoard({
+  bots: prefixedBots,
+  rooms,
+  roomItems,
+  botItems,
+  work: { bots: { 'bot-a': { roomId: 'room-1' } }, rooms: { 'room-1': [{ botId: 'bot-a' }, { botId: 'bot-b' }] }, waiting: {} },
+  activity: { 'bot-a': 'working', 'bot-b': 'thinking' },
+})
+check('session- ID 与短 ID 能正确聚合', prefixed.groups.length === 1 && prefixed.nodes.some((node) => node.id === 'session-bot-a') && prefixed.nodes.some((node) => node.id === 'session-bot-b'))
+
+const prefixedWait = buildActiveBoard({
+  bots: prefixedBots,
+  rooms,
+  roomItems: {},
+  botItems: {},
+  work: { bots: { 'bot-a': {}, 'bot-b': {} }, rooms: {}, waiting: { 'bot-a': { bots: ['bot-b'], for: [], waits: [] } } },
+  activity: {},
+})
+check('短 ID 等待关系不会拆开 session- Bot', prefixedWait.groups.length === 1 && prefixedWait.groups[0].nodes.length === 2)
+
+const waiting = buildActiveBoard({
+  bots, rooms, roomItems: {}, botItems: {},
+  work: { bots: { 'bot-a': {}, 'bot-b': {} }, rooms: {}, waiting: { 'bot-a': { bots: ['bot-b'], for: [], waits: [] } } },
+  activity: {},
+})
+check('私聊等待关系把两个 Bot 连成一图', waiting.groups.length === 1 && waiting.groups[0].nodes.length === 2)
+check('等待关系生成 synthetic 等待事件', waiting.groups[0].messages.some((message) => message.synthetic && message.botId === 'bot-a' && message.to.includes('Bot B')))
+
+const waitChain = buildActiveBoard({
+  bots: bots.slice(0, 3),
+  rooms,
+  roomItems: {},
+  botItems: {},
+  work: {
+    bots: { 'bot-a': {}, 'bot-b': {}, 'bot-c': {} },
+    rooms: {},
+    waiting: { 'bot-a': { bots: ['bot-b'], for: [], waits: [] }, 'bot-b': { bots: ['bot-c'], for: [], waits: [] } },
+  },
+  activity: {},
+})
+const chainWaits = waitChain.groups[0].messages.filter((message) => message.synthetic)
+check('同时等待关系不会互相清除', chainWaits.some((message) => message.botId === 'bot-a' && message.to.includes('Bot B')) && chainWaits.some((message) => message.botId === 'bot-b' && message.to.includes('Bot C')))
+
+const sharedTargetWait = buildActiveBoard({
+  bots: bots.slice(0, 3),
+  rooms,
+  roomItems: {},
+  botItems: {},
+  work: {
+    bots: { 'bot-a': {}, 'bot-b': {}, 'bot-c': {} },
+    rooms: {},
+    waiting: { 'bot-a': { bots: ['bot-c'], for: [], waits: [] }, 'bot-b': { bots: ['bot-c'], for: [], waits: [] } },
+  },
+  activity: {},
+})
+const sharedWaits = sharedTargetWait.groups[0].messages.filter((message) => message.synthetic)
+check('同目标多来源等待都保留', sharedWaits.some((message) => message.botId === 'bot-a' && message.to.includes('Bot C')) && sharedWaits.some((message) => message.botId === 'bot-b' && message.to.includes('Bot C')))
+
+const staleRelation = buildActiveBoard({
+  bots: bots.slice(0, 2),
+  rooms,
+  roomItems: {
+    'room-1': [{ id: 'old', kind: 'bot', botId: 'bot-a', name: 'Bot A', text: '@Bot B 旧任务', time: 500 }],
+    'room-2': [{ id: 'new', kind: 'bot', botId: 'bot-b', name: 'Bot B', text: '新任务', time: 2500 }],
+  },
+  botItems: {},
+  work: {
+    bots: { 'bot-a': { since: 1000, roomId: 'room-1' }, 'bot-b': { since: 2000, roomId: 'room-2' } },
+    rooms: { 'room-1': [{ botId: 'bot-a' }], 'room-2': [{ botId: 'bot-b' }] },
+    waiting: {},
+  },
+  activity: {},
+})
+check('旧消息不会合并当前独立任务', staleRelation.groups.length === 2, JSON.stringify(staleRelation.groups.map((group) => ({ id: group.id, nodes: group.nodes.map((node) => node.id) }))))
+
+console.log(failures === 0 ? 'ACTIVE BOARD PASS' : 'ACTIVE BOARD FAIL ' + failures)
+process.exitCode = failures === 0 ? 0 : 1
