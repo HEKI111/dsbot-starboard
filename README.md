@@ -16,14 +16,14 @@ Starboard 是一个面向 DS Bot 的协作看板插件，可运行在 DeepSeek H
 - **直接进入会话**：点击 Starboard 节点打开对应 Bot 会话。
 - **主题与动效**：深浅色主题、动效开关、窄栏适配与键盘可访问性。
 - **多个入口**：会话头部、输入框右侧，以及 DSH 原生右侧栏。
-- 美观：是的，它很好看。
-- 美矣：然，誠美也。
-- Good-looking: Yes, it looks very good.
-- 美しい：はい、とても美しいです。
-- 예쁘다: 네, 정말 예쁩니다.
-- Красиво: да, выглядит очень красиво.
-- Beau : oui, c'est très beau.
-- Se ve bien: sí, se ve muy bien.
+- **美观**：是的，它很好看。
+- **美矣**：然，诚美也。
+- **Good-looking**: Yes, it looks very good.
+- **美しい**：はい、とても美しいです。
+- **예쁘다**: 네, 정말 예쁩니다.
+- **Красиво**: да, выглядит очень красиво.
+- **Beau** : oui, c'est très beau.
+- **Se ve bien**: sí, se ve muy bien.
 
 ## 支持环境
 
