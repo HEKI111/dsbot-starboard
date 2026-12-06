@@ -106,7 +106,8 @@ const rooms = [{ id: 'room-2', name: 'Room Two', admin: 'bot-c' }]
 const requests = []
 let stateCalls = 0
 
-const fetchImpl = async (_url, options) => {
+const fetchImpl = async (url, options) => {
+  if (String(url).endsWith('/api/dsbot-starboard/private-delegations')) return apiResponse([])
   const request = JSON.parse(options.body)
   requests.push(request)
   if (request.endpoint === 'state') {

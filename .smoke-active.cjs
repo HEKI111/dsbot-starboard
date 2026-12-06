@@ -148,6 +148,45 @@ const chainNodes = Object.fromEntries(waitChain.nodes.map((node) => [node.id, no
 check('等待链所有者覆盖默认工作状态', chainNodes['bot-a'].activeStatus === 'waiting' && chainNodes['bot-b'].activeStatus === 'waiting' && waitChain.waitingCount === 2)
 check('等待链目标保留工作状态', chainNodes['bot-c'].activeStatus === 'working')
 
+const privateFanout = buildActiveBoard({
+  bots: bots.slice(0, 3),
+  rooms: [],
+  roomItems: {},
+  botItems: {},
+  work: {
+    bots: {},
+    rooms: {},
+    waiting: {},
+    privateDelegations: [
+      { parentWorkId: 'parent-1', callerBotId: 'bot-a', calleeBotId: 'bot-b', parentTitle: 'Shared private task', title: 'VPS check', createdAt: 1 },
+      { parentWorkId: 'parent-1', callerBotId: 'bot-a', calleeBotId: 'bot-c', parentTitle: 'Shared private task', title: 'Paper review', createdAt: 2 },
+    ],
+  },
+  activity: {},
+})
+check('私聊扇出按共同父任务连成一图', privateFanout.groups.length === 1 && privateFanout.groups[0].nodes.length === 3)
+check('私聊扇出标签使用父任务标题', privateFanout.groups[0].label === 'Shared private task')
+check('私聊扇出产生 delegation 关系', privateFanout.messages.filter((message) => message.relation === 'delegation').length === 2)
+check('私聊扇出主控为派活 Bot', privateFanout.groups[0].coordId === 'bot-a')
+
+const privateSeparate = buildActiveBoard({
+  bots,
+  rooms: [],
+  roomItems: {},
+  botItems: {},
+  work: {
+    bots: {},
+    rooms: {},
+    waiting: {},
+    privateDelegations: [
+      { parentWorkId: 'parent-a', callerBotId: 'bot-a', calleeBotId: 'bot-b', parentTitle: 'Task A', createdAt: 1 },
+      { parentWorkId: 'parent-b', callerBotId: 'bot-c', calleeBotId: 'bot-idle', parentTitle: 'Task B', createdAt: 2 },
+    ],
+  },
+  activity: {},
+})
+check('不同父任务的私聊委派保持分区', privateSeparate.groups.length === 2)
+
 const sharedTargetWait = buildActiveBoard({
   bots: bots.slice(0, 3),
   rooms,

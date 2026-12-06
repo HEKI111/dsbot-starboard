@@ -44,12 +44,12 @@
     "build": "node .build-client.cjs && node .build-desktop.cjs",
     "build:desktop": "node .build-desktop.cjs",
     "check": "node --check client.js && node --check ui/index.js",
-    "test": "node .smoke-hive.cjs && node .smoke-active.cjs && node .smoke-polling.cjs && node .smoke-global.cjs && node .smoke-mention.cjs && node .smoke-desktop.cjs && node .verify-build.cjs"
+    "test": "node .smoke-host.cjs && node .smoke-hive.cjs && node .smoke-active.cjs && node .smoke-polling.cjs && node .smoke-global.cjs && node .smoke-mention.cjs && node .smoke-desktop.cjs && node .verify-build.cjs"
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-client-ui-conversation": "*",
     "@deepseek-ai/dsh-client-ui-sidebar-right": "*",
-    "ds-bot": ">=0.4.0"
+    "ds-bot": ">=0.4.7"
   },
   "dsh": {
     "bundle": {

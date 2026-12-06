@@ -1,0 +1,80 @@
+// Host 半层回归：不启动 DS Bot，也不读真实数据库，验证官方 SDK 挂载与只读路由。
+const assert = require('node:assert/strict')
+const path = require('node:path')
+const { pathToFileURL } = require('node:url')
+
+const calls = [
+  { callId: 'c1', parentWorkId: 'p1', childWorkId: 'w1', callerBotId: 'a', calleeBotId: 'b', visibleScope: 'direct', roomId: null, status: 'open', deliveryStatus: 'delivered', title: 'VPS check', createdAt: 1, updatedAt: 1 },
+  { callId: 'c2', parentWorkId: 'p1', childWorkId: 'w2', callerBotId: 'a', calleeBotId: 'c', visibleScope: 'direct', roomId: null, status: 'open', deliveryStatus: 'delivered', title: 'Paper review', createdAt: 2, updatedAt: 2 },
+]
+const works = {
+  p1: { workId: 'p1', status: 'running', title: 'Shared task', workRef: 'W1' },
+  w1: { workId: 'w1', status: 'running', title: 'VPS check', workRef: 'W2' },
+  w2: { workId: 'w2', status: 'running', title: 'Paper review', workRef: 'W3' },
+}
+const db = {
+  isClosed: () => false,
+  listCalls: () => calls,
+  getWork: (id) => works[id],
+}
+const rt = {
+  existingCoordDb: () => db,
+  botOf: (id) => ['a', 'b', 'c'].includes(id) ? { id } : undefined,
+}
+
+;(async () => {
+  const mod = await import(pathToFileURL(path.join(__dirname, 'index.js')).href)
+  let descriptor = null
+  let route = null
+  let routeDisposed = false
+  let pluginDisposed = false
+  const ctx = {
+    inject(names, callback) {
+      assert.deepEqual(names, ['dsBotPlugins'])
+      return callback({
+        get: () => ({
+          registerPlugin(spec) {
+            descriptor = spec
+            return () => { pluginDisposed = true }
+          },
+        }),
+      })
+    },
+    connection: {
+      fetch: {
+        register(spec) {
+          route = spec
+          return () => { routeDisposed = true }
+        },
+      },
+    },
+  }
+
+  mod.apply(ctx)
+  assert.ok(descriptor, 'native DS Bot plugin was not registered')
+  assert.equal(descriptor.id, 'dsbot-starboard-data')
+
+  const disposers = []
+  descriptor.mount({
+    ctx,
+    rt,
+    onDispose: (dispose) => disposers.push(dispose),
+  })
+  assert.equal(route.path, '/api/dsbot-starboard/private-delegations')
+  assert.deepEqual(route.methods, ['GET'])
+
+  const response = await route.fetch(new Request('http://localhost/api/dsbot-starboard/private-delegations'))
+  const body = await response.json()
+  assert.equal(body.ok, true)
+  assert.equal(body.value.length, 2)
+  assert.equal(body.value[0].parentWorkId, body.value[1].parentWorkId)
+  assert.deepEqual(new Set(body.value.map((row) => row.calleeBotId)), new Set(['b', 'c']))
+
+  for (const dispose of disposers) dispose()
+  assert.equal(routeDisposed, true)
+  console.log('PASS Starboard Host 通过官方 SDK 注册私聊委派只读路由')
+  console.log('PASS 私聊扇出保留共同 parentWorkId')
+})().catch((error) => {
+  console.error(error)
+  process.exitCode = 1
+})

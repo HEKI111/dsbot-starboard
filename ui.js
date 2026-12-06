@@ -80,6 +80,21 @@ async function askState(args) {
   }
 }
 
+async function askPrivateDelegations() {
+  try {
+    const response = await fetch('/api/dsbot-starboard/private-delegations', {
+      credentials: 'same-origin',
+      headers: { accept: 'application/json' },
+    })
+    const body = await response.json()
+    if (!response.ok || !body || body.ok !== true) throw new Error('HTTP ' + response.status)
+    return listOf(body.value)
+  } catch (error) {
+    mark('private-delegations unavailable ' + String(error && error.message ? error.message : error))
+    return []
+  }
+}
+
 async function fetchActiveContext(activeRoomIds, privateBotIds, failed) {
   const pendingRooms = new Map()
   const pendingBots = new Map()
@@ -109,6 +124,7 @@ function useGlobalBoard(active) {
   const roomCache = React.useRef(new Map())
   const botCache = React.useRef(new Map())
   const baseCache = React.useRef({ bots: [], rooms: [] })
+  const privateSigRef = React.useRef('')
   const [tick, setTick] = React.useState(0)
 
   React.useEffect(() => {
@@ -126,17 +142,23 @@ function useGlobalBoard(active) {
       try {
         const args = {}
         if (revRef.current != null) args.since = revRef.current
-        const state = await askState(args)
+        const [state, privateDelegations] = await Promise.all([
+          askState(args),
+          askPrivateDelegations(),
+        ])
         if (!alive || mySeq !== seq) return
 
         const base = boardBaseFromState(state, baseCache.current)
         const rooms = base.rooms
         const bots = base.bots
-        const work = state.work || {}
+        const work = { ...(state.work || {}), privateDelegations }
         const activity = state.activity || {}
         const revision = state.revision
         if (state.unchanged !== true) baseCache.current = base
-        const changed = state.unchanged !== true || revRef.current == null
+        const privateSignature = JSON.stringify(privateDelegations)
+        const privateChanged = privateSigRef.current !== privateSignature
+        privateSigRef.current = privateSignature
+        const changed = state.unchanged !== true || revRef.current == null || privateChanged
         const activeRoomIds = activeRoomIdsOf(work)
         const botAliases = boardBotIdAliases(bots)
         const activeBotIds = activeBotIdsOf(work, activity)

@@ -28,6 +28,10 @@ function activeBotIdsOf(work, activity) {
   for (const [botId, status] of Object.entries(activity || {})) {
     if (status === 'working' || status === 'thinking' || status === 'waiting' || status === 'alert') ids.add(botId)
   }
+  for (const call of listOf(work.privateDelegations)) {
+    if (call.callerBotId) ids.add(call.callerBotId)
+    if (call.calleeBotId) ids.add(call.calleeBotId)
+  }
   for (const [ownerId, info] of Object.entries(work.waiting || {})) {
     ids.add(ownerId)
     for (const targetId of listOf(info.bots)) ids.add(targetId)
@@ -68,6 +72,7 @@ function buildActiveBoard(snapshot, opts) {
   const work = snapshot.work || {}
   const activity = snapshot.activity || {}
   const waiting = work.waiting || {}
+  const privateDelegations = listOf(work.privateDelegations)
   const botById = new Map(bots.map((bot) => [bot.id, bot]))
   const botAliases = boardBotIdAliases(bots)
   const roomById = new Map(rooms.map((room) => [room.id, room]))
@@ -112,6 +117,10 @@ function buildActiveBoard(snapshot, opts) {
   for (const [botId, status] of Object.entries(activity)) {
     if (status !== 'working' && status !== 'thinking' && status !== 'waiting' && status !== 'alert') continue
     markActive(botId, { status: status === 'alert' ? 'failed' : status }, false, true)
+  }
+  for (const call of privateDelegations) {
+    markActive(call.callerBotId, { status: 'working' }, true)
+    markActive(call.calleeBotId, { status: 'working' }, true)
   }
   for (const [ownerId, info] of Object.entries(waiting)) {
     markActive(ownerId, { status: 'waiting' }, false, true)
@@ -178,6 +187,21 @@ function buildActiveBoard(snapshot, opts) {
         waitLinks.push({ from: ownerId, to: targetId, scope: 'room:' + item.room })
       }
     }
+  }
+
+  const privateLinks = []
+  for (const call of privateDelegations) {
+    const callerId = resolveBoardBotId(call.callerBotId, botAliases)
+    const calleeId = resolveBoardBotId(call.calleeBotId, botAliases)
+    if (!callerId || !calleeId || !active.has(callerId) || !active.has(calleeId)) continue
+    union(callerId, calleeId)
+    privateLinks.push({
+      from: callerId,
+      to: calleeId,
+      parentWorkId: call.parentWorkId || '',
+      title: call.parentTitle || call.title || '',
+      createdAt: call.createdAt,
+    })
   }
 
   const events = []
@@ -268,18 +292,21 @@ function buildActiveBoard(snapshot, opts) {
   for (const component of components.values()) {
     const memberIds = new Set(component)
     const memberNames = new Set(component.map((id) => botById.get(id)?.name).filter(Boolean))
+    const componentPrivateLinks = privateLinks.filter((link) => memberIds.has(link.from) && memberIds.has(link.to))
     const roomIds = [...roomGroups.entries()]
       .filter(([, ids]) => ids.some((id) => memberIds.has(id)))
       .map(([roomId]) => roomId)
     let label = ''
     if (roomIds.length === 1) label = roomById.get(roomIds[0])?.name || roomIds[0]
     else if (roomIds.length > 1) label = (roomById.get(roomIds[0])?.name || roomIds[0]) + ' +' + (roomIds.length - 1)
+    else if (componentPrivateLinks[0]?.title) label = componentPrivateLinks[0].title
     else {
       const primary = component.map((id) => botById.get(id)).filter(Boolean)
         .sort((a, b) => a.name.localeCompare(b.name))[0]
       label = (primary?.name || component[0]) + ' · 协作'
     }
-    const groupId = roomIds.length === 1 ? 'room:' + roomIds[0] : 'task:' + component.slice().sort()[0]
+    const privateTaskId = componentPrivateLinks[0]?.parentWorkId
+    const groupId = roomIds.length === 1 ? 'room:' + roomIds[0] : 'task:' + (privateTaskId || component.slice().sort()[0])
 
     const groupEvents = relevantEvents.filter((event) => {
       if (event.isUser) return mentionsOf(event.text, [...memberNames]).some((name) => memberNames.has(name))
@@ -298,8 +325,22 @@ function buildActiveBoard(snapshot, opts) {
         scopeLabel: label,
         time: Date.now(),
         synthetic: true,
+        relation: 'wait',
       }))
-    const allEvents = groupEvents.concat(syntheticWaits).sort((a, b) => {
+    const syntheticDelegations = componentPrivateLinks.map((link, index) => ({
+      seq: syntheticWaits.length + index,
+      who: botById.get(link.from)?.name || link.from,
+      botId: link.from,
+      text: '',
+      to: [botById.get(link.to)?.name || link.to],
+      scope: groupId,
+      scopeLabel: label,
+      time: link.createdAt || Date.now(),
+      synthetic: true,
+      relation: 'delegation',
+      parentWorkId: link.parentWorkId,
+    }))
+    const allEvents = groupEvents.concat(syntheticWaits, syntheticDelegations).sort((a, b) => {
       const timeA = activeBoardTime(a.time)
       const timeB = activeBoardTime(b.time)
       if (timeA != null && timeB != null && timeA !== timeB) return timeA - timeB
@@ -314,7 +355,7 @@ function buildActiveBoard(snapshot, opts) {
     const roomAdminId = resolveBoardBotId(rawAdminId, botAliases)
     const coordId = roomAdminId && memberIds.has(roomAdminId)
       ? roomAdminId
-      : component.find((id) => waitLinks.some((link) => link.from === id)) || component[0]
+      : componentPrivateLinks[0]?.from || component.find((id) => waitLinks.some((link) => link.from === id)) || component[0]
     for (const node of nodes) node.coord = node.id === coordId
 
     const messages = allEvents.map((event, index) => ({
@@ -328,6 +369,8 @@ function buildActiveBoard(snapshot, opts) {
       scopeLabel: label,
       time: event.time,
       synthetic: event.synthetic === true,
+      ...(event.relation ? { relation: event.relation } : {}),
+      ...(event.parentWorkId ? { parentWorkId: event.parentWorkId } : {}),
     }))
     groups.push({ id: groupId, label, nodes, messages, coordId })
   }

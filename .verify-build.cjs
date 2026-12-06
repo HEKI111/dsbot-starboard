@@ -42,8 +42,10 @@ const checks = [
   ['产品名显示为 Starboard', has("'Starboard'") && !has("'星图'")],
   ['单任务高度适配已内联', has('singleTaskFills')],
   ['等待状态保留逻辑已内联', has('preserveStatus && previousAuthoritative')],
+  ['私聊委派视图已内联', has('privateDelegations') && has('callerBotId') && has('calleeBotId')],
+  ['私聊派活关系已内联', has("relation: 'delegation'") && has("m.relation === 'delegation'")],
   ['发送者工作区间过滤已内联', has('senderStart')],
-  ['显式等待关系优先已内联', has('const waits = group.messages.filter') && source.indexOf('const waits = group.messages.filter') < source.indexOf('const real = group.messages.filter')],
+  ['显式等待关系优先已内联', has('const syntheticWaits') && has('const syntheticDelegations') && source.indexOf('const syntheticWaits') < source.indexOf('const syntheticDelegations') && has('const synthetic = group.messages.filter') && source.indexOf('const synthetic = group.messages.filter') < source.indexOf('const real = group.messages.filter')],
 
   // ── 宿主接线必须保留 ──
   ['原生右栏注册保留', has("ctx.get('sidebarRightTabs')") || has("injected.get('sidebarRightTabs')")],

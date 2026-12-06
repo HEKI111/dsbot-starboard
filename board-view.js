@@ -291,20 +291,20 @@ function createBoardView(React) {
 
   const tintOf = (color) => HIVE_TINT[color] || '124,141,255'
 
-  // ── 关系：最后一条真实消息的 @ = 派活；synthetic = 等待 ──
+  // ── 关系：最后一条真实消息的 @ = 派活；synthetic.wait = 等待；synthetic.delegation = 私聊派活 ──
   function edgesOf(group) {
     const byName = {}
     for (const node of group.nodes) byName[node.name] = node
     const out = []
     const seen = {}
-    const waits = group.messages.filter((m) => m.synthetic)
-    for (const m of waits) {
+    const synthetic = group.messages.filter((m) => m.synthetic)
+    for (const m of synthetic) {
       const target = byName[(m.to || [])[0]]
       if (!target || !m.botId) continue
       const key = m.botId + '>' + target.id
       if (seen[key]) continue
       seen[key] = 1
-      out.push({ from: m.botId, to: target.id, kind: 'wait' })
+      out.push({ from: m.botId, to: target.id, kind: m.relation === 'delegation' ? 'cur' : 'wait' })
     }
     const real = group.messages.filter((m) => !m.synthetic)
     const last = real[real.length - 1]

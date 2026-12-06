@@ -536,20 +536,20 @@ function createBoardView(React) {
 
   const tintOf = (color) => HIVE_TINT[color] || '124,141,255'
 
-  // ── 关系：最后一条真实消息的 @ = 派活；synthetic = 等待 ──
+  // ── 关系：最后一条真实消息的 @ = 派活；synthetic.wait = 等待；synthetic.delegation = 私聊派活 ──
   function edgesOf(group) {
     const byName = {}
     for (const node of group.nodes) byName[node.name] = node
     const out = []
     const seen = {}
-    const waits = group.messages.filter((m) => m.synthetic)
-    for (const m of waits) {
+    const synthetic = group.messages.filter((m) => m.synthetic)
+    for (const m of synthetic) {
       const target = byName[(m.to || [])[0]]
       if (!target || !m.botId) continue
       const key = m.botId + '>' + target.id
       if (seen[key]) continue
       seen[key] = 1
-      out.push({ from: m.botId, to: target.id, kind: 'wait' })
+      out.push({ from: m.botId, to: target.id, kind: m.relation === 'delegation' ? 'cur' : 'wait' })
     }
     const real = group.messages.filter((m) => !m.synthetic)
     const last = real[real.length - 1]
@@ -1933,6 +1933,10 @@ function activeBotIdsOf(work, activity) {
   for (const [botId, status] of Object.entries(activity || {})) {
     if (status === 'working' || status === 'thinking' || status === 'waiting' || status === 'alert') ids.add(botId)
   }
+  for (const call of listOf(work.privateDelegations)) {
+    if (call.callerBotId) ids.add(call.callerBotId)
+    if (call.calleeBotId) ids.add(call.calleeBotId)
+  }
   for (const [ownerId, info] of Object.entries(work.waiting || {})) {
     ids.add(ownerId)
     for (const targetId of listOf(info.bots)) ids.add(targetId)
@@ -1973,6 +1977,7 @@ function buildActiveBoard(snapshot, opts) {
   const work = snapshot.work || {}
   const activity = snapshot.activity || {}
   const waiting = work.waiting || {}
+  const privateDelegations = listOf(work.privateDelegations)
   const botById = new Map(bots.map((bot) => [bot.id, bot]))
   const botAliases = boardBotIdAliases(bots)
   const roomById = new Map(rooms.map((room) => [room.id, room]))
@@ -2017,6 +2022,10 @@ function buildActiveBoard(snapshot, opts) {
   for (const [botId, status] of Object.entries(activity)) {
     if (status !== 'working' && status !== 'thinking' && status !== 'waiting' && status !== 'alert') continue
     markActive(botId, { status: status === 'alert' ? 'failed' : status }, false, true)
+  }
+  for (const call of privateDelegations) {
+    markActive(call.callerBotId, { status: 'working' }, true)
+    markActive(call.calleeBotId, { status: 'working' }, true)
   }
   for (const [ownerId, info] of Object.entries(waiting)) {
     markActive(ownerId, { status: 'waiting' }, false, true)
@@ -2083,6 +2092,21 @@ function buildActiveBoard(snapshot, opts) {
         waitLinks.push({ from: ownerId, to: targetId, scope: 'room:' + item.room })
       }
     }
+  }
+
+  const privateLinks = []
+  for (const call of privateDelegations) {
+    const callerId = resolveBoardBotId(call.callerBotId, botAliases)
+    const calleeId = resolveBoardBotId(call.calleeBotId, botAliases)
+    if (!callerId || !calleeId || !active.has(callerId) || !active.has(calleeId)) continue
+    union(callerId, calleeId)
+    privateLinks.push({
+      from: callerId,
+      to: calleeId,
+      parentWorkId: call.parentWorkId || '',
+      title: call.parentTitle || call.title || '',
+      createdAt: call.createdAt,
+    })
   }
 
   const events = []
@@ -2173,18 +2197,21 @@ function buildActiveBoard(snapshot, opts) {
   for (const component of components.values()) {
     const memberIds = new Set(component)
     const memberNames = new Set(component.map((id) => botById.get(id)?.name).filter(Boolean))
+    const componentPrivateLinks = privateLinks.filter((link) => memberIds.has(link.from) && memberIds.has(link.to))
     const roomIds = [...roomGroups.entries()]
       .filter(([, ids]) => ids.some((id) => memberIds.has(id)))
       .map(([roomId]) => roomId)
     let label = ''
     if (roomIds.length === 1) label = roomById.get(roomIds[0])?.name || roomIds[0]
     else if (roomIds.length > 1) label = (roomById.get(roomIds[0])?.name || roomIds[0]) + ' +' + (roomIds.length - 1)
+    else if (componentPrivateLinks[0]?.title) label = componentPrivateLinks[0].title
     else {
       const primary = component.map((id) => botById.get(id)).filter(Boolean)
         .sort((a, b) => a.name.localeCompare(b.name))[0]
       label = (primary?.name || component[0]) + ' · 协作'
     }
-    const groupId = roomIds.length === 1 ? 'room:' + roomIds[0] : 'task:' + component.slice().sort()[0]
+    const privateTaskId = componentPrivateLinks[0]?.parentWorkId
+    const groupId = roomIds.length === 1 ? 'room:' + roomIds[0] : 'task:' + (privateTaskId || component.slice().sort()[0])
 
     const groupEvents = relevantEvents.filter((event) => {
       if (event.isUser) return mentionsOf(event.text, [...memberNames]).some((name) => memberNames.has(name))
@@ -2203,8 +2230,22 @@ function buildActiveBoard(snapshot, opts) {
         scopeLabel: label,
         time: Date.now(),
         synthetic: true,
+        relation: 'wait',
       }))
-    const allEvents = groupEvents.concat(syntheticWaits).sort((a, b) => {
+    const syntheticDelegations = componentPrivateLinks.map((link, index) => ({
+      seq: syntheticWaits.length + index,
+      who: botById.get(link.from)?.name || link.from,
+      botId: link.from,
+      text: '',
+      to: [botById.get(link.to)?.name || link.to],
+      scope: groupId,
+      scopeLabel: label,
+      time: link.createdAt || Date.now(),
+      synthetic: true,
+      relation: 'delegation',
+      parentWorkId: link.parentWorkId,
+    }))
+    const allEvents = groupEvents.concat(syntheticWaits, syntheticDelegations).sort((a, b) => {
       const timeA = activeBoardTime(a.time)
       const timeB = activeBoardTime(b.time)
       if (timeA != null && timeB != null && timeA !== timeB) return timeA - timeB
@@ -2219,7 +2260,7 @@ function buildActiveBoard(snapshot, opts) {
     const roomAdminId = resolveBoardBotId(rawAdminId, botAliases)
     const coordId = roomAdminId && memberIds.has(roomAdminId)
       ? roomAdminId
-      : component.find((id) => waitLinks.some((link) => link.from === id)) || component[0]
+      : componentPrivateLinks[0]?.from || component.find((id) => waitLinks.some((link) => link.from === id)) || component[0]
     for (const node of nodes) node.coord = node.id === coordId
 
     const messages = allEvents.map((event, index) => ({
@@ -2233,6 +2274,8 @@ function buildActiveBoard(snapshot, opts) {
       scopeLabel: label,
       time: event.time,
       synthetic: event.synthetic === true,
+      ...(event.relation ? { relation: event.relation } : {}),
+      ...(event.parentWorkId ? { parentWorkId: event.parentWorkId } : {}),
     }))
     groups.push({ id: groupId, label, nodes, messages, coordId })
   }
@@ -2329,6 +2372,21 @@ async function askState(args) {
   }
 }
 
+async function askPrivateDelegations() {
+  try {
+    const response = await fetch('/api/dsbot-starboard/private-delegations', {
+      credentials: 'same-origin',
+      headers: { accept: 'application/json' },
+    })
+    const body = await response.json()
+    if (!response.ok || !body || body.ok !== true) throw new Error('HTTP ' + response.status)
+    return listOf(body.value)
+  } catch (error) {
+    mark('private-delegations unavailable ' + String(error && error.message ? error.message : error))
+    return []
+  }
+}
+
 async function fetchActiveContext(activeRoomIds, privateBotIds, failed) {
   const pendingRooms = new Map()
   const pendingBots = new Map()
@@ -2358,6 +2416,7 @@ function useGlobalBoard(active) {
   const roomCache = React.useRef(new Map())
   const botCache = React.useRef(new Map())
   const baseCache = React.useRef({ bots: [], rooms: [] })
+  const privateSigRef = React.useRef('')
   const [tick, setTick] = React.useState(0)
 
   React.useEffect(() => {
@@ -2375,17 +2434,23 @@ function useGlobalBoard(active) {
       try {
         const args = {}
         if (revRef.current != null) args.since = revRef.current
-        const state = await askState(args)
+        const [state, privateDelegations] = await Promise.all([
+          askState(args),
+          askPrivateDelegations(),
+        ])
         if (!alive || mySeq !== seq) return
 
         const base = boardBaseFromState(state, baseCache.current)
         const rooms = base.rooms
         const bots = base.bots
-        const work = state.work || {}
+        const work = { ...(state.work || {}), privateDelegations }
         const activity = state.activity || {}
         const revision = state.revision
         if (state.unchanged !== true) baseCache.current = base
-        const changed = state.unchanged !== true || revRef.current == null
+        const privateSignature = JSON.stringify(privateDelegations)
+        const privateChanged = privateSigRef.current !== privateSignature
+        privateSigRef.current = privateSignature
+        const changed = state.unchanged !== true || revRef.current == null || privateChanged
         const activeRoomIds = activeRoomIdsOf(work)
         const botAliases = boardBotIdAliases(bots)
         const activeBotIds = activeBotIdsOf(work, activity)

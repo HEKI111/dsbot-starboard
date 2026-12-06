@@ -33,6 +33,8 @@ Starboard 是一个面向 DS Bot 的协作看板插件，可运行在 DeepSeek H
 | DSH Web GUI + DS Bot 插件 | 支持 |
 | DS Bot Desktop App 0.4.7+ | 支持 `dsBot.ui` 插件形态，入口位于原生右侧栏 |
 
+Starboard 需要 **DS Bot 0.4.7+**；私聊委派关系通过 DS Bot 官方插件 SDK 读取，不要求修改 DS Bot 源码。
+
 Starboard 是 DS Bot 的插件，不是独立应用。使用前必须先安装并启用 DS Bot：
 
 - **官网桌面版**：从 [dsbot.app](https://dsbot.app) 下载 Windows、macOS 或 Linux 桌面版；桌面版已内置 DSH。
@@ -94,6 +96,7 @@ Starboard 不包含任何开发者本地 Bot 名、Bot ID、会话内容或本�
 - `state`：当前 Bot、房间、实时 work/activity。
 - `room-chat`：活跃群聊的最近上下文。
 - `chat`：活跃私聊的最近上下文。
+- `GET /api/dsbot-starboard/private-delegations`：Starboard 通过 DS Bot 官方插件 SDK 读取的只读私聊委派关系。
 
 因此其他用户安装 DS Bot 后再安装 Starboard，Starboard 会直接结合他们自己的 DS Bot 数据，而不是读取开发者的数据。插件不会向外部服务发送这些数据；持久化只使用浏览器 localStorage 保存主题、动效、筛选和右栏打开状态。
 
