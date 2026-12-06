@@ -144,6 +144,9 @@ const waitChain = buildActiveBoard({
 })
 const chainWaits = waitChain.groups[0].messages.filter((message) => message.synthetic)
 check('同时等待关系不会互相清除', chainWaits.some((message) => message.botId === 'bot-a' && message.to.includes('Bot B')) && chainWaits.some((message) => message.botId === 'bot-b' && message.to.includes('Bot C')))
+const chainNodes = Object.fromEntries(waitChain.nodes.map((node) => [node.id, node]))
+check('等待链所有者覆盖默认工作状态', chainNodes['bot-a'].activeStatus === 'waiting' && chainNodes['bot-b'].activeStatus === 'waiting' && waitChain.waitingCount === 2)
+check('等待链目标保留工作状态', chainNodes['bot-c'].activeStatus === 'working')
 
 const sharedTargetWait = buildActiveBoard({
   bots: bots.slice(0, 3),

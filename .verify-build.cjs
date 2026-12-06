@@ -41,7 +41,7 @@ const checks = [
   ['正式页签 KIND 已内联', has("const KIND = 'dsbot-starboard:main'")],
   ['产品名显示为 Starboard', has("'Starboard'") && !has("'星图'")],
   ['单任务高度适配已内联', has('singleTaskFills')],
-  ['等待状态保留逻辑已内联', has('preserveStatus && previous && previous.status')],
+  ['等待状态保留逻辑已内联', has('preserveStatus && previousAuthoritative')],
   ['发送者工作区间过滤已内联', has('senderStart')],
   ['显式等待关系优先已内联', has('const waits = group.messages.filter') && source.indexOf('const waits = group.messages.filter') < source.indexOf('const real = group.messages.filter')],
 

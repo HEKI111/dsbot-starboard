@@ -1,6 +1,7 @@
 // DS Bot Desktop App 适配层：复用 Starboard 数据与视图，只替换宿主 UI 接线。
-function desktopThemeVars(themeName) {
+function desktopThemeVars(themeName, manualTheme = false) {
   const dark = themeName !== 'light'
+  if (manualTheme) return { ...(HIVE_VARS[themeName] || HIVE_VARS.dark) }
   return {
     '--dsb-font': 'var(--bt-font, ' + (dark ? '"Segoe UI Variable Text", "Segoe UI", sans-serif' : '"Segoe UI Variable Text", "Segoe UI", sans-serif') + ')',
     '--dsb-mono': 'var(--bt-mono, "Cascadia Mono", Consolas, monospace)',
@@ -42,12 +43,12 @@ function installDesktopPlugin(ctx) {
   ctx.style(hiveStyleText())
 
   function DesktopTabBody(props) {
-    const [themeName, toggleTheme] = useBoardTheme()
+    const [themeName, toggleTheme, manualTheme] = useBoardTheme()
     const actions = props && props.actions
     return React.createElement(BoardBody, {
       active: true,
       themeName,
-      themeVars: desktopThemeVars(themeName),
+      themeVars: desktopThemeVars(themeName, manualTheme),
       onToggleTheme: toggleTheme,
       onOpenSession: (detail) => {
         const info = detail || {}

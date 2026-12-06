@@ -66,10 +66,26 @@ const fakeReact = {
   const element = slot.component({ actions: { openSession: (id) => opened.push(id) } })
   assert.equal(element.type.name, 'BoardBody')
   assert.ok(element.props.themeVars['--dsb-accent'].includes('var(--bt-accent'))
+  assert.ok(element.props.themeVars['--dsb-stage-0'].includes('var(--bt-main'))
   element.props.onOpenSession({ botId: 'bot-a' })
   assert.deepEqual(opened, ['bot-a'])
   console.log('PASS 桌面适配层可装载并注册右栏页签')
   console.log('PASS 桌面主题变量与会话跳转桥接可用')
+
+  store.set('__dsbotBoardTheme', 'light')
+  const manualMod = await import(pathToFileURL(target).href + '?manual=' + Date.now())
+  let manualSlot = null
+  const manualCtx = {
+    get: (name) => name === 'react' ? fakeReact : undefined,
+    style: () => {},
+    slot: (spec, component) => { manualSlot = { spec, component } },
+  }
+  manualMod.apply(manualCtx)
+  const manualElement = manualSlot.component({ actions: { openSession() {} } })
+  assert.equal(manualElement.props.themeName, 'light')
+  assert.equal(manualElement.props.themeVars['--dsb-stage-0'], '#e6ebf4')
+  assert.equal(manualElement.props.themeVars['--dsb-stage-0'].includes('var(--bt-'), false)
+  console.log('PASS 手动切换主题使用明确的深浅色令牌')
   process.exitCode = failed === 0 ? 0 : 1
 })().catch((error) => {
   console.error(error)

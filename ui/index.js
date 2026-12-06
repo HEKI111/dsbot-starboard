@@ -1978,16 +1978,19 @@ function buildActiveBoard(snapshot, opts) {
   const roomById = new Map(rooms.map((room) => [room.id, room]))
   const active = new Map()
 
-  function markActive(botId, info, preserveStatus = false) {
+  function markActive(botId, info, preserveStatus = false, authoritative = false) {
     const canonicalId = resolveBoardBotId(botId, botAliases)
     if (!canonicalId || !botById.has(canonicalId)) return
     const previous = active.get(canonicalId)
+    const previousAuthoritative = previous && previous.authoritative === true
     const next = { ...(previous || {}) }
     for (const [key, value] of Object.entries(info)) {
       if (value !== undefined) next[key] = value
     }
-    if (preserveStatus && previous && previous.status) next.status = previous.status
+    if (preserveStatus && previousAuthoritative) next.status = previous.status
+    else if (info.status !== undefined) next.status = info.status
     else if (!next.status) next.status = 'working'
+    next.authoritative = authoritative || previousAuthoritative
     active.set(canonicalId, next)
   }
 
@@ -2013,10 +2016,10 @@ function buildActiveBoard(snapshot, opts) {
   }
   for (const [botId, status] of Object.entries(activity)) {
     if (status !== 'working' && status !== 'thinking' && status !== 'waiting' && status !== 'alert') continue
-    markActive(botId, { status: status === 'alert' ? 'failed' : status })
+    markActive(botId, { status: status === 'alert' ? 'failed' : status }, false, true)
   }
   for (const [ownerId, info] of Object.entries(waiting)) {
-    markActive(ownerId, { status: 'waiting' }, true)
+    markActive(ownerId, { status: 'waiting' }, false, true)
     for (const targetId of listOf(info.bots)) markActive(targetId, { status: 'working' }, true)
     for (const callerId of listOf(info.for)) markActive(callerId, { status: 'working' }, true)
   }
@@ -2326,6 +2329,28 @@ async function askState(args) {
   }
 }
 
+async function fetchActiveContext(activeRoomIds, privateBotIds, failed) {
+  const pendingRooms = new Map()
+  const pendingBots = new Map()
+  const jobs = []
+
+  for (const roomId of activeRoomIds) {
+    jobs.push(askApi('room-chat', { roomId }).then(
+      (value) => { pendingRooms.set(roomId, listOf(value.items)) },
+      () => { failed.add('room:' + roomId); mark('room-chat fail ' + roomId) },
+    ))
+  }
+  for (const botId of privateBotIds) {
+    jobs.push(askApi('chat', { botId }).then(
+      (value) => { pendingBots.set(botId, listOf(value.items)) },
+      () => { failed.add('bot:' + botId); mark('chat fail ' + botId) },
+    ))
+  }
+
+  await Promise.all(jobs)
+  return { pendingRooms, pendingBots }
+}
+
 // 活跃取数：state 轻查询带 work/activity；只有活跃空间才拉 room-chat / chat。
 function useGlobalBoard(active) {
   const [snap, setSnap] = React.useState({ phase: 'loading' })
@@ -2345,8 +2370,6 @@ function useGlobalBoard(active) {
       if (inFlight) return
       inFlight = true
       const mySeq = ++seq
-      const pendingRooms = new Map()
-      const pendingBots = new Map()
       const failed = new Set()
 
       try {
@@ -2375,34 +2398,38 @@ function useGlobalBoard(active) {
         })
 
         if (!changed) {
+          const missingRoomIds = activeRoomIds.filter((roomId) => !roomCache.current.has(roomId))
+          const missingBotIds = privateBotIds.filter((botId) => !botCache.current.has(botId))
+          if (missingRoomIds.length > 0 || missingBotIds.length > 0) {
+            const loaded = await fetchActiveContext(
+              missingRoomIds,
+              missingBotIds,
+              failed,
+            )
+            if (!alive || mySeq !== seq) return
+            for (const [id, rows] of loaded.pendingRooms) roomCache.current.set(id, rows)
+            for (const [id, rows] of loaded.pendingBots) botCache.current.set(id, rows)
+          }
+
           const roomItems = Object.fromEntries(roomCache.current)
           const botItems = Object.fromEntries(botCache.current)
           const board = buildActiveBoard({ bots, rooms, roomItems, botItems, work, activity })
           setSnap((prev) => (prev.phase === 'ok'
-            ? { ...prev, board, work, activity, lastChecked: Date.now(), failed: 0, error: undefined }
+            ? { ...prev, board, work, activity, lastChecked: Date.now(), failed: failed.size, error: failed.size > 0 ? prev.error : undefined }
             : prev))
-          mark('active unchanged rev=' + revision + ' groups=' + board.groups.length + ' nodes=' + board.nodes.length)
+          mark('active unchanged rev=' + revision + ' groups=' + board.groups.length + ' nodes=' + board.nodes.length + ' failed=' + failed.size)
           return
         }
 
-        const jobs = []
-        for (const roomId of activeRoomIds) {
-          jobs.push(askApi('room-chat', { roomId }).then(
-            (value) => { pendingRooms.set(roomId, listOf(value.items)) },
-            () => { failed.add('room:' + roomId); mark('room-chat fail ' + roomId) },
-          ))
-        }
-        for (const botId of privateBotIds) {
-          jobs.push(askApi('chat', { botId }).then(
-            (value) => { pendingBots.set(botId, listOf(value.items)) },
-            () => { failed.add('bot:' + botId); mark('chat fail ' + botId) },
-          ))
-        }
-        await Promise.all(jobs)
+        const loaded = await fetchActiveContext(
+          activeRoomIds,
+          privateBotIds,
+          failed,
+        )
         if (!alive || mySeq !== seq) return
 
-        for (const [id, rows] of pendingRooms) roomCache.current.set(id, rows)
-        for (const [id, rows] of pendingBots) botCache.current.set(id, rows)
+        for (const [id, rows] of loaded.pendingRooms) roomCache.current.set(id, rows)
+        for (const [id, rows] of loaded.pendingBots) botCache.current.set(id, rows)
 
         const roomItems = Object.fromEntries(roomCache.current)
         const botItems = Object.fromEntries(botCache.current)
@@ -2449,7 +2476,7 @@ const THEME_KEY = '__dsbotBoardTheme'
 const MOTION_KEY = '__dsbotBoardMotion'
 const SCOPE_KEY = '__dsbotBoardScope'
 
-const themeUi = { name: 'dark' }
+const themeUi = { name: 'dark', manual: false }
 const themeListeners = new Set()
 
 function hostTheme() {
@@ -2468,13 +2495,14 @@ function hostTheme() {
 function readTheme() {
   try {
     const saved = window.localStorage.getItem(THEME_KEY)
-    if (saved === 'light' || saved === 'dark') return saved
+    if (saved === 'light' || saved === 'dark') return { name: saved, manual: true }
   } catch (error) { /* 忽略存储失败 */ }
-  return hostTheme()
+  return { name: hostTheme(), manual: false }
 }
 
 function setBoardTheme(next, persist = true) {
   themeUi.name = next
+  themeUi.manual = persist
   if (persist) {
     try { window.localStorage.setItem(THEME_KEY, next) } catch (error) { /* 忽略存储失败 */ }
   }
@@ -2483,7 +2511,9 @@ function setBoardTheme(next, persist = true) {
   }
 }
 
-themeUi.name = readTheme()
+const initialTheme = readTheme()
+themeUi.name = initialTheme.name
+themeUi.manual = initialTheme.manual
 
 function useBoardTheme() {
   const [themeName, setThemeName] = React.useState(themeUi.name)
@@ -2517,7 +2547,7 @@ function useBoardTheme() {
   const toggle = React.useCallback(() => {
     setBoardTheme(themeUi.name === 'dark' ? 'light' : 'dark')
   }, [])
-  return [themeName, toggle]
+  return [themeName, toggle, themeUi.manual]
 }
 
 function useBoardMotion() {
@@ -2756,8 +2786,9 @@ const boardPlugin = {
 }
 
 // DS Bot Desktop App 适配层：复用 Starboard 数据与视图，只替换宿主 UI 接线。
-function desktopThemeVars(themeName) {
+function desktopThemeVars(themeName, manualTheme = false) {
   const dark = themeName !== 'light'
+  if (manualTheme) return { ...(HIVE_VARS[themeName] || HIVE_VARS.dark) }
   return {
     '--dsb-font': 'var(--bt-font, ' + (dark ? '"Segoe UI Variable Text", "Segoe UI", sans-serif' : '"Segoe UI Variable Text", "Segoe UI", sans-serif') + ')',
     '--dsb-mono': 'var(--bt-mono, "Cascadia Mono", Consolas, monospace)',
@@ -2799,12 +2830,12 @@ function installDesktopPlugin(ctx) {
   ctx.style(hiveStyleText())
 
   function DesktopTabBody(props) {
-    const [themeName, toggleTheme] = useBoardTheme()
+    const [themeName, toggleTheme, manualTheme] = useBoardTheme()
     const actions = props && props.actions
     return React.createElement(BoardBody, {
       active: true,
       themeName,
-      themeVars: desktopThemeVars(themeName),
+      themeVars: desktopThemeVars(themeName, manualTheme),
       onToggleTheme: toggleTheme,
       onOpenSession: (detail) => {
         const info = detail || {}

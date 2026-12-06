@@ -73,16 +73,19 @@ function buildActiveBoard(snapshot, opts) {
   const roomById = new Map(rooms.map((room) => [room.id, room]))
   const active = new Map()
 
-  function markActive(botId, info, preserveStatus = false) {
+  function markActive(botId, info, preserveStatus = false, authoritative = false) {
     const canonicalId = resolveBoardBotId(botId, botAliases)
     if (!canonicalId || !botById.has(canonicalId)) return
     const previous = active.get(canonicalId)
+    const previousAuthoritative = previous && previous.authoritative === true
     const next = { ...(previous || {}) }
     for (const [key, value] of Object.entries(info)) {
       if (value !== undefined) next[key] = value
     }
-    if (preserveStatus && previous && previous.status) next.status = previous.status
+    if (preserveStatus && previousAuthoritative) next.status = previous.status
+    else if (info.status !== undefined) next.status = info.status
     else if (!next.status) next.status = 'working'
+    next.authoritative = authoritative || previousAuthoritative
     active.set(canonicalId, next)
   }
 
@@ -108,10 +111,10 @@ function buildActiveBoard(snapshot, opts) {
   }
   for (const [botId, status] of Object.entries(activity)) {
     if (status !== 'working' && status !== 'thinking' && status !== 'waiting' && status !== 'alert') continue
-    markActive(botId, { status: status === 'alert' ? 'failed' : status })
+    markActive(botId, { status: status === 'alert' ? 'failed' : status }, false, true)
   }
   for (const [ownerId, info] of Object.entries(waiting)) {
-    markActive(ownerId, { status: 'waiting' }, true)
+    markActive(ownerId, { status: 'waiting' }, false, true)
     for (const targetId of listOf(info.bots)) markActive(targetId, { status: 'working' }, true)
     for (const callerId of listOf(info.for)) markActive(callerId, { status: 'working' }, true)
   }

@@ -22,7 +22,7 @@ function loadDataModules() {
     inline('characters-view.js'),
     inline('global-data.js'),
     inline('active-data.js'),
-    'return { buildActiveBoard, activeRoomIdsOf, activeBotIdsOf, boardBaseFromState, buildGlobalBoard, mentionsOf, toBoardEvent, hostLookOf, hostDefaultShape, hostDefaultColor, hostFnv1a, HOST_DEFAULT_SHAPES, HOST_DEFAULT_COLORS, HOST_FALLBACK_SHAPE };',
+    'return { buildActiveBoard, activeRoomIdsOf, activeBotIdsOf, boardBaseFromState, boardBotIdAliases, resolveBoardBotId, listOf, buildGlobalBoard, mentionsOf, toBoardEvent, hostLookOf, hostDefaultShape, hostDefaultColor, hostFnv1a, HOST_DEFAULT_SHAPES, HOST_DEFAULT_COLORS, HOST_FALLBACK_SHAPE };',
   ].join('\n')
   return new Function(source)()
 }
