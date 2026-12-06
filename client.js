@@ -2364,6 +2364,10 @@ function ensureBoardChromeStyle() {
     '.dsb-entry:active { transform: translateY(1px); }',
     '.dsb-entry:focus-visible { outline: 2px solid #4d6bfe; outline-offset: 2px; }',
     'html.dsbot-board-motion-off .dsb-entry { transition: none !important; }',
+    // DS Bot 0.4.7 的分组行在部分 DSH 主题下会丢掉 live canvas；分组内保留静态 SVG 兜底。
+    ':is(.bt-sec,.bt-rail-sec) .bt-row>.bt-mark{display:inline-block!important;visibility:visible!important;opacity:1!important;flex:0 0 auto!important}',
+    ':is(.bt-sec,.bt-rail-sec) .bt-mark[data-live3d]>svg{visibility:visible!important}',
+    ':is(.bt-sec,.bt-rail-sec) .bt-mark-live{display:none!important}',
     '@media (prefers-reduced-motion: reduce) { .dsb-entry { transition: none !important; } }',
   ].join('\n')
   document.head.appendChild(style)
