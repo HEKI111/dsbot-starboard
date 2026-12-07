@@ -14,7 +14,10 @@ function readPrivateDelegations(rt) {
     const child = db.getWork(call.childWorkId)
     if (parent === undefined || child === undefined) continue
     if (TERMINAL_STATUSES.has(parent.status) || TERMINAL_STATUSES.has(child.status)) continue
-    if (rt.botOf(call.callerBotId) === undefined || rt.botOf(call.calleeBotId) === undefined) continue
+    const caller = rt.botOf(call.callerBotId)
+    const callee = rt.botOf(call.calleeBotId)
+    if (caller === undefined || callee === undefined) continue
+    if (caller.private === true || callee.private === true) continue
     rows.push({
       id: call.callId,
       parentWorkId: call.parentWorkId,

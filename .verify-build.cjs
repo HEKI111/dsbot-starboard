@@ -40,7 +40,7 @@ const checks = [
   ['正式 registrant 已内联', has("registrant: 'dsbot-starboard'")],
   ['正式页签 KIND 已内联', has("const KIND = 'dsbot-starboard:main'")],
   ['产品名显示为 Starboard', has("'Starboard'") && !has("'星图'")],
-  ['DS Bot 分组头像兜底已内联', has(':is(.bt-sec,.bt-rail-sec) .bt-row>.bt-mark') && has('.bt-mark[data-live3d]>svg')],
+  ['不注入 DS Bot 侧栏全局头像规则', !has(':is(.bt-sec,.bt-rail-sec) .bt-row>.bt-mark') && !has(':is(.bt-sec,.bt-rail-sec) .bt-mark-live')],
   ['单任务高度适配已内联', has('singleTaskFills')],
   ['等待状态保留逻辑已内联', has('preserveStatus && previousAuthoritative')],
   ['私聊委派视图已内联', has('privateDelegations') && has('callerBotId') && has('calleeBotId')],

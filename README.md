@@ -96,7 +96,7 @@ Starboard 不包含任何开发者本地 Bot 名、Bot ID、会话内容或本�
 - `state`：当前 Bot、房间、实时 work/activity。
 - `room-chat`：活跃群聊的最近上下文。
 - `chat`：活跃私聊的最近上下文。
-- `GET /api/dsbot-starboard/private-delegations`：Starboard 通过 DS Bot 官方插件 SDK 读取的只读私聊委派关系。
+- `GET /api/dsbot-starboard/private-delegations`：Starboard 通过 DS Bot 官方插件 SDK 读取的只读私聊委派关系；调用方或被调用方为 Private Bot 的关系会被排除。
 
 因此其他用户安装 DS Bot 后再安装 Starboard，Starboard 会直接结合他们自己的 DS Bot 数据，而不是读取开发者的数据。插件不会向外部服务发送这些数据；持久化只使用浏览器 localStorage 保存主题、动效、筛选和右栏打开状态。
 
@@ -127,6 +127,7 @@ npm test
 - 不展示所有 Bot 的静态名录；空闲 Bot 不会占据活跃任务图。
 - 不读取其他宿主或开发者机器上的 DS Bot 数据。
 - 不把数据发送到外部服务。
+- 不向宿主侧栏注入全局 CSS，也不修改其他插件或 DS Bot 原生界面。
 
 ## 开发
 
