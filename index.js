@@ -9,6 +9,8 @@ function readPrivateDelegations(rt) {
 
   const rows = []
   for (const call of db.listCalls({ status: 'open', limit: 500 })) {
+    // 0.4.9 widened the scope vocabulary to ['private', 'direct', 'room']: a call to a
+    // Private Bot is 'private', an ordinary direct delegation stays 'direct'.
     if (call.visibleScope !== 'direct' || call.roomId != null) continue
     const parent = db.getWork(call.parentWorkId)
     const child = db.getWork(call.childWorkId)
@@ -38,35 +40,37 @@ function readPrivateDelegations(rt) {
   return rows
 }
 
-function installPrivateDelegationRoute(host) {
-  const ctx = host.ctx
-  const rt = host.rt
-  const dispose = ctx.connection.fetch.register({
-    path: PRIVATE_DELEGATIONS_ROUTE,
-    methods: ['GET'],
-    requestBody: 'buffered',
-    fetch: async () => {
-      try {
-        const value = readPrivateDelegations(rt)
-        return new Response(JSON.stringify({ ok: true, value }), {
-          status: 200,
-          headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
-        })
-      } catch (error) {
-        return new Response(JSON.stringify({
-          ok: false,
-          error: { code: 'starboard/private-delegations', message: String(error && error.message ? error.message : error) },
-        }), { status: 500, headers: { 'content-type': 'application/json' } })
-      }
-    },
-  })
-  host.onDispose(dispose)
+// The route is a feature-owned Fetch route on the Connection carrier — the same surface
+// DS Bot's own `POST /api/bot` route uses. It is not `ctx.webServer`: the DS Bot window
+// loads over its own app:// scheme and reaches the Host through the Connection.
+function delegationRouteHandler(rt) {
+  return async () => {
+    try {
+      const value = readPrivateDelegations(rt)
+      return new Response(JSON.stringify({ ok: true, value }), {
+        status: 200,
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+      })
+    } catch (error) {
+      return new Response(JSON.stringify({
+        ok: false,
+        error: { code: 'starboard/private-delegations', message: String(error && error.message ? error.message : error) },
+      }), { status: 500, headers: { 'content-type': 'application/json; charset=utf-8' } })
+    }
+  }
 }
 
+// `connection` must be declared in inject: reading an undeclared service throws, and
+// Cordis swallows that throw, so the route silently never registers and every read 404s.
 export function apply(ctx) {
-  ctx.inject(['dsBotPlugins'], (scope) => {
+  ctx.inject(['dsBotPlugins', 'connection'], (scope) => {
     const service = scope.get('dsBotPlugins')
     if (!service || typeof service.registerPlugin !== 'function') return undefined
+    const connection = scope.connection ?? scope.get('connection')
+    if (typeof connection?.fetch?.register !== 'function') {
+      try { ctx.logger?.warn('dsbot-starboard: connection.fetch.register unavailable; private delegations disabled') } catch {}
+      return undefined
+    }
 
     const unregister = service.registerPlugin({
       id: 'dsbot-starboard-data',
@@ -75,7 +79,14 @@ export function apply(ctx) {
       packageName: 'dsbot-starboard',
       supportsPerBot: false,
       mount(host) {
-        installPrivateDelegationRoute(host)
+        const attach = () => connection.fetch.register({
+          path: PRIVATE_DELEGATIONS_ROUTE,
+          methods: ['GET'],
+          requestBody: 'buffered',
+          fetch: delegationRouteHandler(host.rt),
+        })
+        if (typeof scope.effect === 'function') scope.effect(attach, 'dsbot-starboard: private delegation route')
+        else host.onDispose(attach())
       },
     })
     return () => unregister()

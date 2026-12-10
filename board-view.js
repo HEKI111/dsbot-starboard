@@ -289,6 +289,17 @@ function createBoardView(React) {
   const Fragment = React.Fragment
   const { useState, useLayoutEffect, useMemo, useRef, useEffect } = React
 
+  // Unique per mounted component. React 18's useId is stable across renders and unique
+  // per instance; an older host falls back to a per-mount counter, which still keeps two
+  // simultaneous boards from sharing SVG ids.
+  let fallbackInstance = 0
+  function useInstanceId() {
+    if (typeof React.useId === 'function') return React.useId().replace(/[^a-zA-Z0-9]/g, '')
+    const slot = useRef(null)
+    if (slot.current === null) slot.current = 'i' + (++fallbackInstance)
+    return slot.current
+  }
+
   const tintOf = (color) => HIVE_TINT[color] || '124,141,255'
 
   // ── 关系：最后一条真实消息的 @ = 派活；synthetic.wait = 等待；synthetic.delegation = 私聊派活 ──
@@ -1088,7 +1099,7 @@ function createBoardView(React) {
   }
 
   // ── 组件：任务卡 ──
-  function HiveCard({ group, index, stageW, availH, budget, fill, modeKey, density, motion, onOpenSession }) {
+  function HiveCard({ group, index, stageW, availH, budget, fill, modeKey, density, motion, onOpenSession, instanceId }) {
     const natural = useMemo(
       () => (stageW ? layoutHive(group.nodes, stageW, availH, modeKey, 0, density).height : 0),
       [group, stageW, availH, modeKey, density],
@@ -1137,12 +1148,17 @@ function createBoardView(React) {
       // 舞台密度：名字块字号 / 冠标 / 标签间距跟着舱体一起缩
       style: Object.assign({ '--dsb-pk': String(density) }, stageH != null ? { height: stageH } : null),
     },
-      stageElements(group, L, W, H, strip ? 'strip' : modeKey, { motion, uid: 'dsb' + index, density, hideLabels: !!L.hideLabels, onOpenSession })))
+      stageElements(group, L, W, H, strip ? 'strip' : modeKey, { motion, uid: instanceId + 'dsb' + index, density, hideLabels: !!L.hideLabels, onOpenSession })))
   }
 
   // ── 组件：画布（量宽高 → 算自然高度 → 放不下时按预算分给各卡） ──
   function HiveCanvas({ groups, modeKey, motion, onOpenSession }) {
     const ref = useRef(null)
+    // SVG ids are document-global, and Starboard mounts several entries at once (chat
+    // header, composer, right sidebar). A per-instance prefix keeps every gradient and
+    // mask id distinct: a shared `dsb0` made the later board's url(#...) point at the
+    // first board's <defs>, so its character body never painted and only the eyes showed.
+    const instanceId = useInstanceId()
     const [size, setSize] = useState({ w: 0, h: 0 })
     useLayoutEffect(() => {
       const el = ref.current
@@ -1216,6 +1232,7 @@ function createBoardView(React) {
         density,
         motion,
         onOpenSession,
+        instanceId,
       }))
       : h(HiveEmpty))
   }

@@ -38,25 +38,39 @@ const rt = {
   let route = null
   let routeDisposed = false
   let pluginDisposed = false
+  let effectLabel = ''
+  const effects = []
+  const connection = {
+    fetch: {
+      register(spec) {
+        route = spec
+        return () => { routeDisposed = true }
+      },
+    },
+  }
+  const services = {
+    dsBotPlugins: {
+      registerPlugin(spec) {
+        descriptor = spec
+        return () => { pluginDisposed = true }
+      },
+    },
+    connection,
+  }
+  const scope = {
+    get: name => services[name],
+    connection,
+    effect(execute, label) {
+      effectLabel = label
+      const dispose = execute()
+      effects.push(dispose)
+      return dispose
+    },
+  }
   const ctx = {
     inject(names, callback) {
-      assert.deepEqual(names, ['dsBotPlugins'])
-      return callback({
-        get: () => ({
-          registerPlugin(spec) {
-            descriptor = spec
-            return () => { pluginDisposed = true }
-          },
-        }),
-      })
-    },
-    connection: {
-      fetch: {
-        register(spec) {
-          route = spec
-          return () => { routeDisposed = true }
-        },
-      },
+      assert.deepEqual(names, ['dsBotPlugins', 'connection'])
+      return callback(scope)
     },
   }
 
@@ -70,10 +84,13 @@ const rt = {
     rt,
     onDispose: (dispose) => disposers.push(dispose),
   })
+  assert.ok(route, 'the route was not registered through the injected connection service')
   assert.equal(route.path, '/api/dsbot-starboard/private-delegations')
   assert.deepEqual(route.methods, ['GET'])
+  assert.equal(effectLabel, 'dsbot-starboard: private delegation route')
 
   const response = await route.fetch(new Request('http://localhost/api/dsbot-starboard/private-delegations'))
+  assert.equal(response.status, 200)
   const body = await response.json()
   assert.equal(body.ok, true)
   assert.equal(body.value.length, 2)
@@ -82,6 +99,7 @@ const rt = {
   assert.deepEqual(new Set(body.value.map((row) => row.calleeBotId)), new Set(['b', 'c']))
 
   for (const dispose of disposers) dispose()
+  for (const dispose of effects) if (typeof dispose === 'function') dispose()
   assert.equal(routeDisposed, true)
   console.log('PASS Starboard Host 通过官方 SDK 注册私聊委派只读路由')
   console.log('PASS 私聊扇出保留共同 parentWorkId')
