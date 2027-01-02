@@ -20,6 +20,7 @@ ${read('characters-data.js')}
 
 const boardViewModule = (function () {
 ${inline('characters-view.js')}
+${inline('starboard-gl.js')}
 ${inline('board-view.js')}
 return { createBoardView, hiveStyleText, hostLookOf }
 })()

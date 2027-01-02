@@ -219,5 +219,49 @@ const staleRelation = buildActiveBoard({
 })
 check('旧消息不会合并当前独立任务', staleRelation.groups.length === 2, JSON.stringify(staleRelation.groups.map((group) => ({ id: group.id, nodes: group.nodes.map((node) => node.id) }))))
 
+// 等待确认/批准（activity='alert' 或 work.approvals）映射为 approval，绝不标红为 failed
+const approvalBoard = buildActiveBoard({
+  bots: bots.slice(0, 3),
+  rooms: [],
+  roomItems: {},
+  botItems: {},
+  work: {
+    bots: { 'bot-b': { since: 1000, tool: 'pwsh' } },
+    rooms: {},
+    waiting: {},
+    approvals: [{ id: 'ap-1', botId: 'bot-b', tool: 'pwsh', detail: { text: '检查页面状态' }, answerable: true }],
+    privateDelegations: [
+      { parentWorkId: 'fg:bot-a', callerBotId: 'bot-a', calleeBotId: 'bot-b', parentStatus: 'waiting', status: 'running', parentTitle: '', title: '超长子任务标题一', createdAt: 1 },
+      { parentWorkId: 'fg:bot-a', callerBotId: 'bot-a', calleeBotId: 'bot-c', parentStatus: 'waiting', status: 'running', parentTitle: '', title: '超长子任务标题二', createdAt: 2 },
+    ],
+  },
+  activity: { 'bot-b': 'alert', 'bot-c': 'thinking' },
+})
+const apNodes = Object.fromEntries(approvalBoard.nodes.map((n) => [n.id, n]))
+check('待确认/批准映射为 approval 而非 failed', apNodes['bot-b'].activeStatus === 'approval' && apNodes['bot-b'].failed === false && apNodes['bot-b'].approval && apNodes['bot-b'].approval.tool === 'pwsh')
+check('父任务等待私聊回执时派活主控显示 waiting', apNodes['bot-a'].activeStatus === 'waiting' && approvalBoard.waitingCount === 1 && approvalBoard.approvalCount === 1)
+check('多路私聊扇出无父标题时采用干净协作标题', approvalBoard.groups.length === 1 && approvalBoard.groups[0].label === 'Bot A · 派活协作')
+
+// 多跳私聊链（即使子跳排在前面）仍能准确识别真正 DAG 根发起人为主控，且 needs_verification 子任务映射到 approval
+const multiHopBoard = buildActiveBoard({
+  bots: bots.slice(0, 3),
+  rooms: [],
+  roomItems: {},
+  botItems: {},
+  work: {
+    bots: {},
+    rooms: {},
+    waiting: {},
+    privateDelegations: [
+      { parentWorkId: 'w-b', callerBotId: 'bot-b', calleeBotId: 'bot-c', parentStatus: 'waiting', status: 'needs_verification', parentTitle: '', title: '子任务', createdAt: 1 },
+      { parentWorkId: 'fg:bot-a', callerBotId: 'bot-a', calleeBotId: 'bot-b', parentStatus: 'waiting', status: 'waiting', parentTitle: '', title: '根任务', createdAt: 2 },
+    ],
+  },
+  activity: {},
+})
+const hopNodes = Object.fromEntries(multiHopBoard.nodes.map((n) => [n.id, n]))
+check('多跳私聊委派识别真正根发起人为主控', multiHopBoard.groups.length === 1 && multiHopBoard.groups[0].coordId === 'bot-a' && multiHopBoard.groups[0].label === 'Bot A · 派活协作')
+check('needs_verification 子任务映射为待确认而非工作中', hopNodes['bot-c'].activeStatus === 'approval' && hopNodes['bot-c'].failed === false)
+
 console.log(failures === 0 ? 'ACTIVE BOARD PASS' : 'ACTIVE BOARD FAIL ' + failures)
 process.exitCode = failures === 0 ? 0 : 1

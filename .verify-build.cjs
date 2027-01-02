@@ -7,10 +7,17 @@ const source = fs.readFileSync(path.join(__dirname, 'client.js'), 'utf8')
 
 const has = (needle) => source.includes(needle)
 const checks = [
-  // ── 新视图必须在场 ──
+  // ── 新视图与 WebGL GPU 引擎必须在场 ──
   ['新视图工厂已内联', has('createBoardView') && has('hiveStyleText')],
   ['星轨蜂巢样式已内联', has('.dsb-root') && has('dsb-pod') && has('dsb-orbit')],
-  ['彗尾光束已内联', has('dsb-beam') && has('animateMotion') && has('stroke-dashoffset')],
+  ['WebGL GPU 彗尾光束引擎已内联', has('BEAM_FS') && has('createSharedStageEngine') && has('HiveGlStage') && has('dsb-gl-canvas')],
+  ['零 SVG feGaussianBlur 软光栅瓶颈', !has("'feGaussianBlur'") && !has('"feGaussianBlur"')],
+  ['零高开销 backdrop-filter 读回', !has('backdrop-filter:')],
+  ['性能诊断探针已内联', has('__dsbotBoardPerf')],
+  ['模型/Token 遥测开关与胶囊已内联', has('__dsbotBoardTelemetry') && has('data-dsbot-board-telemetry-btn') && has('dsb-pod__telemetry') && has('useBotTelemetry') && has('summarizeUsageByBot')],
+  ['PR #2 待命状态回退已合入源码', has("idle: '待命'") && has('dsb-pod--idle')],
+  ['悬停聚焦高亮与详情浮卡已内联', has('dsb-inspector') && has('dsb-pod--dimmed') && has('dsb-pod--focused')],
+  ['可见性感知与稳态零重建轮询已内联', has('visibilitychange') && has('liveSigRef')],
   ['待机坞已内联', has('dsb-dock') && has('data-dsbot-board-dock')],
   ['玻璃舱与状态环已内联', has('dsb-pod__ring') && has('dsb-halo') && has('dsb-pod__glow')],
   ['状态色齐全（工作/思考/等待/失败）', has('dsb-pod--working') && has('dsb-pod--thinking') && has('dsb-pod--waiting') && has('dsb-pod--failed')],

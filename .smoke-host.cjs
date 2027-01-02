@@ -96,6 +96,7 @@ const rt = {
   assert.equal(body.value.length, 2)
   assert.equal(body.value.some((row) => row.callerBotId === 'p' || row.calleeBotId === 'p'), false)
   assert.equal(body.value[0].parentWorkId, body.value[1].parentWorkId)
+  assert.equal(body.value[0].parentStatus, 'running')
   assert.deepEqual(new Set(body.value.map((row) => row.calleeBotId)), new Set(['b', 'c']))
 
   for (const dispose of disposers) dispose()

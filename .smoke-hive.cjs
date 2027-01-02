@@ -22,6 +22,7 @@ const ok = (msg) => console.log('ok   ' + msg)
 const fakeReact = {
   createElement: (type, props, ...children) => ({ type, props, children }),
   Fragment: 'Fragment',
+  memo: (c) => c,
   useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
   useLayoutEffect: () => {},
   useEffect: () => {},
@@ -36,6 +37,7 @@ const sandbox = [
   'const writeDerivedShapes = () => {}',
   ';return (function () {',
   strip('characters-view.js'),
+  strip('starboard-gl.js'),
   strip('board-view.js'),
   'return { createBoardView, hiveStyleText, renderCharacter, characterMarkupOf, CHARACTERS }',
   '})()',
@@ -62,10 +64,13 @@ const css = api.hiveStyleText()
 const styleChecks = [
   ['.dsb-root 作用域', css.includes('.dsb-root')],
   ['舱体样式', css.includes('.dsb-pod')],
-  ['彗尾光束样式', css.includes('.dsb-beam')],
+  ['WebGL 画布与光束样式', css.includes('.dsb-gl-canvas') && css.includes('.dsb-beams')],
+  ['遥测胶囊与详情浮卡样式', css.includes('.dsb-pod__telemetry') && css.includes('.dsb-inspector')],
+  ['待命状态样式（PR #2）', css.includes('.dsb-pod--idle')],
   ['待机坞样式', css.includes('.dsb-dock')],
   ['reduced-motion 媒体查询', css.includes('prefers-reduced-motion')],
   ['动效开关类', css.includes('.dsb-motion-off')],
+  ['无高开销 backdrop-filter/drop-shadow', !css.includes('backdrop-filter') && !css.includes('drop-shadow')],
   ['不泄漏到全局（无裸 body/button 规则）', !/^\s*(body|html|button)\s*\{/m.test(css)],
 ]
 for (const [name, pass] of styleChecks) (pass ? ok : fail)('style · ' + name)
@@ -276,14 +281,81 @@ try {
   fail('character · 模块抛错 ' + (error && error.message))
 }
 
-// ── F. 根组件浅渲染（各相位都不抛错） ──
+// ── F. WebGL 几何构建、PR #2 待命回退、Issue #4 遥测开关顺序与布局 ──
+if (hive.HIVE_STATUS_TEXT && hive.HIVE_STATUS_TEXT.idle === '待命') ok('pr2 · HIVE_STATUS_TEXT 包含 idle: 待命')
+else fail('pr2 · HIVE_STATUS_TEXT 缺少 idle: 待命')
+
+if (typeof hive.tessellateBezier === 'function' && typeof hive.buildStageGeometry === 'function') {
+  const sampleRoute = { sx: 40, sy: 120, cx: 140, cy: 60, ex: 260, ey: 120, len: 240, angle: 12 }
+  const tess = hive.tessellateBezier(sampleRoute, 24)
+  const monotonicU = tess.pts.every((pt, i) => i === 0 || pt.u >= tess.pts[i - 1].u)
+  const geom = hive.buildStageGeometry({
+    width: 360, height: 240, dark: true, motion: true, cardTint: '124,141,255',
+    orbit: { cx: 180, cy: 120, rx: 110, ry: 70 },
+    pods: [{ id: 'a', x: 180, y: 120, pod: 68, tint: '124,141,255', status: 'working' }],
+    beams: [{ from: 'a', to: 'b', kind: 'cur', route: sampleRoute }],
+  })
+  if (monotonicU && tess.pts.length === 25 && geom.beamCount > 0 && geom.underCount > 0 && geom.arrowCount === 6) {
+    ok('webgl · 贝塞尔细分与 GPU 几何批处理正常')
+  } else {
+    fail('webgl · 几何生成异常')
+  }
+} else {
+  fail('webgl · 缺少 tessellateBezier 或 buildStageGeometry')
+}
+
+// 开启遥测胶囊时的多尺寸布局不变量
+let telRuns = 0
+for (const size of [2, 4, 6, 9]) {
+  for (const W of [340, 440, 680]) {
+    const g = makeGroup(size, size + 3)
+    g.nodes.forEach((n, idx) => { n.model = 'DeepSeek V4.1 Flash Eco'; n.modelShort = 'DeepSeek V4.1'; n.activeStatus = idx === 1 ? 'waiting' : 'working' })
+    const telMap = Object.fromEntries(g.nodes.map((n, idx) => [n.id, { tokens: (idx + 1) * 12400 }]))
+    const L = hive.layoutHive(g.nodes, W, 380, size > 5 ? 'duo' : 'solo', 0, hive.densityOf('solo', W), { showTelemetry: true, telemetryByBot: telMap })
+    telRuns++
+    const H = L.height
+    const pods = podsOf(g, L)
+    let bad = !Number.isFinite(H) || H < 40 || pods.length !== g.nodes.length
+    for (const p of pods) {
+      if (p.x - p.pod / 2 < -1 || p.x + p.pod / 2 > W + 1 || p.y - p.pod / 2 < -1 || p.y + p.pod / 2 > H + 1) bad = true
+    }
+    for (let i = 0; i < pods.length; i++) {
+      for (let j = i + 1; j < pods.length; j++) {
+        if (Math.hypot(pods[i].x - pods[j].x, pods[i].y - pods[j].y) < (pods[i].pod + pods[j].pod) / 2 - 0.5) bad = true
+      }
+    }
+    if (bad) fail(`telemetry layout n=${size} W=${W} 不变量失败`)
+  }
+}
+ok(`telemetry · ${telRuns} 组开启模型/Token 遥测的布局全部无出界无舱体互压`)
+
+// 展开函数组件树并校验 HUD 按钮顺序（遥测按钮在日/夜切换前面）和 PR #2 idle 默认状态
+function renderTree(el) {
+  if (!el || typeof el !== 'object') return el
+  if (typeof el.type === 'function') return renderTree(el.type(Object.assign({}, el.props, { children: el.children })))
+  return Object.assign({}, el, {
+    children: (el.children || []).flat(Infinity).map((ch) => renderTree(ch)),
+  })
+}
+function findAll(tree, pred, acc = []) {
+  if (!tree || typeof tree !== 'object') return acc
+  if (pred(tree)) acc.push(tree)
+  for (const ch of tree.children || []) findAll(ch, pred, acc)
+  return acc
+}
+
+// ── G. 根组件渲染与交互不变量 ──
 const phases = [
   ['loading', { phase: 'loading' }],
   ['error', { phase: 'error', message: '接口超时', onRetry: () => {} }],
   ['ok', {
     phase: 'ok',
     board: { groups: [group], nodes: group.nodes, messages: group.messages, activeCount: 3, waitingCount: 2, scopeOptions: [] },
-    bots: [{ id: 'idle1', name: 'Idle Bot', avatar: { shape: 'owl' } }],
+    bots: [{ id: 'idle1', name: 'Idle Bot', model: 'opendesign/deepseek-v4.1', avatar: { shape: 'owl' } }],
+    models: [{ ref: 'opendesign/deepseek-v4.1', id: 'deepseek-v4.1', name: 'DeepSeek V4.1' }],
+    telemetryOn: true,
+    onToggleTelemetry: () => {},
+    telemetry: { byBot: { chief: { tokens: 48200 } }, teamTotal: 48200 },
     failed: 0, lastChecked: Date.now(), lastUpdated: Date.now(),
     themeName: 'dark', onToggleTheme: () => {}, motionOn: true, onToggleMotion: () => {},
     scope: 'all', onSelectScope: () => {}, onRetry: () => {}, onOpenSession: () => {},
@@ -294,8 +366,79 @@ for (const [name, props] of phases) {
     const tree = BoardView(props)
     if (!tree || tree.type !== 'div') fail('root · ' + name + ' 根节点异常')
     else ok('root · ' + name + ' 浅渲染通过')
+    if (name === 'ok') {
+      const full = renderTree(tree)
+      const actions = findAll(full, (n) => n.props && n.props.className === 'dsb-hud__actions')[0]
+      const btns = actions ? findAll(actions, (n) => n.type === 'button') : []
+      const telIdx = btns.findIndex((b) => b.props && b.props['data-dsbot-board-telemetry-btn'] === '1')
+      const themeIdx = btns.findIndex((b) => b.props && /切换浅色|切换深色/.test(String(b.props.title || '')))
+      if (telIdx >= 0 && themeIdx > telIdx) ok('hud · 模型/Token 开关按钮位于日/夜切换按钮前面')
+      else fail('hud · 遥测按钮顺序不符合 Issue #4 要求 (telIdx=' + telIdx + ', themeIdx=' + themeIdx + ')')
+    }
   } catch (error) {
     fail('root · ' + name + ' 抛错 ' + (error && error.message))
+  }
+}
+
+// PR #2：缺失 activeStatus 的节点应渲染 dsb-pod--idle 与「待命」
+const idleGroup = {
+  id: 'g-idle',
+  label: '待命验证',
+  coordId: 'w1',
+  nodes: [{ id: 'w1', key: 'w1', name: 'Watchdog Bot', color: 'blue', shape: 'whale', failed: false, coord: true, model: 'DeepSeek V4.1', modelShort: 'DeepSeek V4.1' }],
+  messages: [],
+}
+const idleTree = renderTree(BoardView({
+  phase: 'ok',
+  board: { groups: [idleGroup], nodes: idleGroup.nodes, messages: [], activeCount: 1, waitingCount: 0, scopeOptions: [] },
+  bots: [],
+  telemetryOn: true,
+  onToggleTelemetry: () => {},
+  telemetry: { byBot: { w1: { tokens: 12500 } }, teamTotal: 12500 },
+  failed: 0, lastChecked: Date.now(), lastUpdated: Date.now(),
+  themeName: 'dark', onToggleTheme: () => {}, motionOn: true, onToggleMotion: () => {},
+  scope: 'all', onSelectScope: () => {}, onRetry: () => {}, onOpenSession: () => {},
+}))
+const idleStageCheck = hive.layoutHive(idleGroup.nodes, 420, 320, 'solo', 0)
+if (idleStageCheck.pos.w1) {
+  // HiveCanvas 在无 DOM 测量时 size.w = 0，直接验证 HiveCard 渲染出的 pod 类名与遥测胶囊
+  const podButtons = findAll(idleTree, (n) => n.type === 'button' && n.props && String(n.props.className || '').includes('dsb-pod'))
+  // 若 size.w = 0 未渲染 pod，使用非零宽度 mock 再验一次
+  let podBtn = podButtons[0]
+  if (!podBtn) {
+    const sizedReact = Object.assign({}, fakeReact, {
+      useState: (init) => {
+        const val = typeof init === 'function' ? init() : init
+        if (val && typeof val === 'object' && val.w === 0 && val.h === 0) return [{ w: 460, h: 420 }, () => {}]
+        return [val, () => {}]
+      },
+    })
+    const SizedBoard = api.createBoardView(sizedReact)
+    const sizedFull = renderTree(SizedBoard({
+      phase: 'ok',
+      board: { groups: [idleGroup], nodes: idleGroup.nodes, messages: [], activeCount: 1, waitingCount: 0, scopeOptions: [] },
+      bots: [],
+      telemetryOn: true,
+      onToggleTelemetry: () => {},
+      telemetry: { byBot: { w1: { tokens: 12500 } }, teamTotal: 12500 },
+      failed: 0, lastChecked: Date.now(), lastUpdated: Date.now(),
+      themeName: 'dark', onToggleTheme: () => {}, motionOn: true, onToggleMotion: () => {},
+      scope: 'all', onSelectScope: () => {}, onRetry: () => {}, onOpenSession: () => {},
+    }))
+    podBtn = findAll(sizedFull, (n) => n.type === 'button' && n.props && String(n.props.className || '').includes('dsb-pod'))[0]
+    const telPill = findAll(sizedFull, (n) => n.props && n.props['data-dsbot-board-telemetry'] === '1')[0]
+    const textOf = (node) => typeof node === 'string' ? node : (node && node.children ? node.children.map(textOf).join(' ') : '')
+    const telText = textOf(telPill)
+    if (telPill && telText.includes('DeepSeek V4.1') && telText.includes('12.5K')) {
+      ok('telemetry · 开启后头像下方渲染模型名与格式化 Token（DeepSeek V4.1 / 12.5K）')
+    } else {
+      fail('telemetry · 遥测胶囊内容异常：' + telText)
+    }
+  }
+  if (podBtn && String(podBtn.props.className).includes('dsb-pod--idle') && String(podBtn.props.title).includes('待命')) {
+    ok('pr2 · 缺失 activeStatus 的节点默认渲染 dsb-pod--idle 与「待命」')
+  } else {
+    fail('pr2 · 缺失 activeStatus 的节点未回退为 idle')
   }
 }
 

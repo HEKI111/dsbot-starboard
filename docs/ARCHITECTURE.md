@@ -2,12 +2,12 @@
 
 ## 1. 插件形态
 
-Starboard是纯前端 DSH 插件：
+Starboard 是面向 DS Bot 的轻量化前后端协作看板插件：
 
-- `index.js` 只有空的 `apply()`，没有后端服务。
-- 运行时逻辑全部在 `client.js`。
-- `client.js` 由 `.build-client.cjs` 将源码内联成宿主模块工厂可加载的单一产物。
-- 数据只通过同源 `POST /api/bot` 读取，不调用任何写接口。
+- `index.js` 通过 DS Bot 官方插件 SDK（`dsBotPlugins` + `connection`）注册只读 `GET /api/dsbot-starboard/private-delegations`，不修改 DS Bot 源码。
+- 前端运行时逻辑在 `client.js`（DSH Web/Desktop）和 `ui/index.js`（DS Bot Desktop App），均由构建脚本从同一套源码内联成单一产物。
+- 业务数据只通过同源 `POST /api/bot`（`state` / `room-chat` / `chat` / 按需 `usage` 与 `run-stats`）及上述只读路由读取，不调用任何写接口。
+- 舞台星空、星轨、舱体光晕、声呐涟漪与体积发光彗尾光束由全局共享单上下文 WebGL 引擎（`starboard-gl.js`）绘制，自动支持 Canvas 2D 与 SVG 兜底。
 
 ## 2. 数据流
 
@@ -47,10 +47,11 @@ DS Bot 的 `state` 在数据未变化时可能只返回 `work` / `activity`，�
 
 | 文件 | 职责 |
 |---|---|
-| `ui.js` | 面板外壳、轮询、主题/动效/筛选状态、宿主槽位接线 |
-| `active-data.js` | 活跃任务聚合、ID 归一化、任务分组、等待关系 |
+| `ui.js` | 面板外壳、可见性感知轮询、稳态零重建、按需遥测拉取、主题/动效/遥测/筛选状态与宿主槽位接线 |
+| `active-data.js` | 活跃任务聚合、ID 归一化、模型名解析、Token 用量与 `run-stats` 聚合、任务分组与等待关系 |
 | `global-data.js` | 全局聚合回归、提及解析、事件转换 |
-| `board-view.js` | 星轨蜂巢布局、角色舱体、光束、待机坞、样式文本 |
+| `starboard-gl.js` | 单共享上下文 WebGL GPU 舞台渲染引擎（星空、轨道、光晕、声呐波、预细分体积发光彗尾光束）与 Canvas 2D 降级 |
+| `board-view.js` | 星轨蜂巢布局、遥测胶囊避让、PR #2 待命回退、悬停聚焦与详情浮卡、角色舱体、待机坞、样式文本 |
 | `board-model.js` | 当前架构不再使用，已移除 |
 | `characters-view.js` | 角色 SVG 渲染与宿主同源头像派生 `hostLookOf` |
 | `characters-data.js` | DS Bot 原生角色数据 |
@@ -73,7 +74,8 @@ DS Bot 的 `state` 在数据未变化时可能只返回 `work` / `activity`，�
 - 原生右栏：`sidebarRightTabs` / `sidebarRight`
 - 右栏页签内容：`sidebar.right.pane.tab`
 - 右栏页签标题：`sidebar.right.pane.tab.title`
-- 会话跳转：`uiWorkspace.openSession(botId)`
+- 会话跳转：优先命中 DS Bot 侧栏原生 `[data-bot-id]` / `[data-room-id]` 按钮（支持 Bot 与群聊卡片标题跳转并自动落到最新上下文分片），异步 `ctx.inject(['uiWorkspace'])` 的 `uiWorkspace.openSession` 作为兜底。
+- 隐藏会话零开销：`BoardView` 通过 `ResizeObserver` + `IntersectionObserver` 感知 DSH `keepMounted` 旧会话的隐藏态，自动暂停后台轮询、Telemetry 拉取与 WebGL 渲染。
 
 所有可选槽位与服务都有降级保护；单个入口注册失败不会阻止其他入口。
 
@@ -83,7 +85,7 @@ DS Bot 的 `state` 在数据未变化时可能只返回 `work` / `activity`，�
 
 1. `design-tokens.js`
 2. `characters-data.js`
-3. `characters-view.js` + `board-view.js`
+3. `characters-view.js` + `starboard-gl.js` + `board-view.js`
 4. `global-data.js`
 5. `active-data.js`
 6. `ui.js`
@@ -96,6 +98,7 @@ DS Bot 的 `state` 在数据未变化时可能只返回 `work` / `activity`，�
 |---|---|
 | `__dsbotBoardTheme` | 手动主题选择 |
 | `__dsbotBoardMotion` | 动效开关 |
+| `__dsbotBoardTelemetry` | 头像下方 AI 模型与 Token 消耗显示开关 |
 | `__dsbotBoardScope` | 当前任务筛选 |
 | `__dsbotBoardNativeOpened:v4` | 是否已自动打开过右栏 |
 | `__dsbotBoardProbe` | 最近一次取数/注册探针，用于故障排查 |

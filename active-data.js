@@ -25,6 +25,12 @@ function activeBotIdsOf(work, activity) {
   for (const items of Object.values(work.rooms || {})) {
     for (const item of listOf(items)) if (item.botId) ids.add(item.botId)
   }
+  for (const item of listOf(work.approvals)) {
+    if (item && item.answerable !== false && item.botId) ids.add(item.botId)
+  }
+  for (const item of listOf(work.paused)) {
+    if (item && item.botId) ids.add(item.botId)
+  }
   for (const [botId, status] of Object.entries(activity || {})) {
     if (status === 'working' || status === 'thinking' || status === 'waiting' || status === 'alert') ids.add(botId)
   }
@@ -56,11 +62,197 @@ function resolveBoardBotId(id, aliases) {
   return aliases.get(String(id)) || null
 }
 
-// `state` 的 unchanged 回答只带实时 work/activity，不再重复 bots/rooms。
-// 看板必须沿用上一次完整回答的清单，否则活跃 ID 会被误判为未知 Bot。
+// `state` 的 unchanged 回答只带实时 work/activity，不再重复 bots/rooms/models。
+// 看板必须沿用上一次完整回答的清单，否则活跃 ID 会被误判为未知 Bot，模型目录也会丢失。
 function boardBaseFromState(state, cached) {
   if (state && state.unchanged === true && cached) return cached
-  return { bots: listOf(state && state.bots), rooms: listOf(state && state.rooms) }
+  const models = listOf(state && state.models)
+  const defaultModel = (state && state.prefs && state.prefs.defaultBotModel)
+    || (state && state.defaultModel)
+    || (state && state.profileDefaultModel)
+    || (cached && cached.defaultModel)
+    || ''
+  return {
+    bots: listOf(state && state.bots),
+    rooms: listOf(state && state.rooms),
+    models: models.length > 0 ? models : listOf(cached && cached.models),
+    defaultModel,
+  }
+}
+
+function modelCatalogIndex(models) {
+  const index = new Map()
+  for (const entry of listOf(models)) {
+    if (!entry || typeof entry !== 'object') continue
+    if (entry.ref) index.set(String(entry.ref), entry)
+    if (entry.id && !index.has(String(entry.id))) index.set(String(entry.id), entry)
+  }
+  return index
+}
+
+function stripModelProvider(ref) {
+  const text = String(ref || '').trim()
+  if (!text) return ''
+  const slash = text.indexOf('/')
+  return slash >= 0 ? text.slice(slash + 1) : text
+}
+
+function providerPrefixOf(ref) {
+  const text = String(ref || '').trim()
+  const slash = text.indexOf('/')
+  return slash > 0 ? text.slice(0, slash) : ''
+}
+
+function compactModelLabel(name) {
+  let text = stripModelProvider(name)
+  if (!text) return ''
+  // 去掉 "Step 5 · StepFun (China)" / "DeepSeek V4.1 Flash · Open Design" 中的中间点供应商后缀
+  const dotIdx = text.indexOf(' · ')
+  if (dotIdx >= 3) text = text.slice(0, dotIdx).trim()
+  // 去掉冗长尾随括号里的供应商后缀，例如 "DeepSeek V4.1 Flash Eco (OpenDesign)" → "DeepSeek V4.1 Flash Eco"
+  const trimmed = text.replace(/\s*\([^)]{2,36}\)\s*$/, '').trim()
+  if (trimmed.length >= 4) text = trimmed
+  return text
+}
+
+function resolveBotModel(bot, catalogIndex, defaultModel) {
+  const rawRef = String(
+    (bot && (bot.model || bot.appliedModel))
+    || defaultModel
+    || '',
+  ).trim()
+  const idx = catalogIndex instanceof Map ? catalogIndex : modelCatalogIndex(catalogIndex)
+  const entry = rawRef ? (idx.get(rawRef) || idx.get(stripModelProvider(rawRef))) : null
+  const engine = bot && typeof bot.engine === 'string' ? bot.engine.trim() : ''
+  const fullName = String((entry && entry.name) || stripModelProvider(rawRef) || engine || '').trim()
+  const provider = String((entry && entry.providerName) || providerPrefixOf(rawRef) || '').trim()
+  return {
+    ref: rawRef,
+    name: fullName,
+    short: compactModelLabel(fullName),
+    provider,
+    engine,
+  }
+}
+
+function formatCompactTokens(count) {
+  if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) return ''
+  if (count === 0) return '0'
+  const trim = (value) => {
+    const text = value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2)
+    return text.includes('.') ? text.replace(/\.?0+$/, '') : text
+  }
+  const units = [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']]
+  for (const [size, unit] of units) {
+    if (count >= size * 0.9995) return trim(count / size) + unit
+  }
+  return String(Math.round(count))
+}
+
+function summarizeUsageByBot(usageView, bots) {
+  const byBot = {}
+  let teamTotal = 0
+  if (!usageView || typeof usageView !== 'object') return { byBot, teamTotal }
+  const owners = listOf(usageView.owners)
+  const rows = listOf(usageView.rows)
+  const aliases = boardBotIdAliases(bots)
+
+  const ownerToBotId = new Map()
+  owners.forEach((owner, index) => {
+    if (!owner || owner.kind !== 'bot') return
+    const rawId = owner.id || owner.key
+    if (!rawId) return
+    const canonical = resolveBoardBotId(rawId, aliases) || String(rawId)
+    ownerToBotId.set(index, canonical)
+  })
+
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length < 8) continue
+    const botId = ownerToBotId.get(row[1])
+    if (!botId) continue
+    const rawIn = Number(row[4]) || 0
+    const cacheRead = Number(row[5]) || 0
+    const cacheWrite = Number(row[6]) || 0
+    const output = Number(row[7]) || 0
+    const calls = Number(row[8]) || 0
+    const input = rawIn + cacheWrite
+    const total = input + cacheRead + output
+    if (total <= 0 && calls <= 0) continue
+    let acc = byBot[botId]
+    if (!acc) {
+      acc = { total: 0, input: 0, cacheRead: 0, output: 0, calls: 0, cacheHitPct: 0 }
+      byBot[botId] = acc
+    }
+    acc.total += total
+    acc.input += input
+    acc.cacheRead += cacheRead
+    acc.output += output
+    acc.calls += calls
+    teamTotal += total
+  }
+  for (const acc of Object.values(byBot)) {
+    const prompt = acc.input + acc.cacheRead
+    acc.cacheHitPct = prompt > 0 ? Math.round((acc.cacheRead / prompt) * 100) : 0
+  }
+  return { byBot, teamTotal }
+}
+
+function summarizeRunStats(values) {
+  if (!values || typeof values !== 'object') return null
+  const usage = values.tokenUsage
+  const pressure = values.contextPressure
+  const stats = values.sessionStats
+  const rawIn = Number(usage && usage.uncachedInputTokens) || 0
+  const cacheRead = Number(usage && usage.cacheReadTokens) || 0
+  const cacheWrite = Number(usage && usage.cacheWriteTokens) || 0
+  const output = Number(usage && usage.outputTokens) || 0
+  const input = rawIn + cacheWrite
+  const sessionTokens = input + cacheRead + output
+  const prompt = input + cacheRead
+  const cacheHitPct = prompt > 0 ? Math.round((cacheRead / prompt) * 100) : 0
+
+  let contextPct = null
+  let contextUsed = null
+  let contextWindow = null
+  const used = pressure && (pressure.projectedTokens != null ? pressure.projectedTokens : pressure.pressureTokens)
+  if (typeof used === 'number' && Number.isFinite(used) && pressure && pressure.contextWindow > 0) {
+    contextUsed = used
+    contextWindow = pressure.contextWindow
+    contextPct = Math.min(100, Math.round((used / pressure.contextWindow) * 100))
+  }
+  let tokPerSec = null
+  if (stats && stats.decodeMs > 0 && stats.decodeTokens > 0) {
+    const speed = stats.decodeTokens / (stats.decodeMs / 1000)
+    tokPerSec = speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10
+  }
+  if (sessionTokens <= 0 && contextPct == null && tokPerSec == null) return null
+  return { sessionTokens, input, cacheRead, output, cacheHitPct, contextPct, contextUsed, contextWindow, tokPerSec }
+}
+
+function mergeBotTelemetry(usageEntry, runEntry) {
+  if (!usageEntry && !runEntry) return null
+  const todayTokens = usageEntry ? usageEntry.total : 0
+  const sessionTokens = runEntry ? runEntry.sessionTokens : 0
+  const tokens = Math.max(todayTokens, sessionTokens)
+  const useSessionBreakdown = sessionTokens > todayTokens && runEntry
+  const input = useSessionBreakdown ? runEntry.input : (usageEntry ? usageEntry.input : (runEntry ? runEntry.input : 0))
+  const cacheRead = useSessionBreakdown ? runEntry.cacheRead : (usageEntry ? usageEntry.cacheRead : (runEntry ? runEntry.cacheRead : 0))
+  const output = useSessionBreakdown ? runEntry.output : (usageEntry ? usageEntry.output : (runEntry ? runEntry.output : 0))
+  const prompt = input + cacheRead
+  return {
+    tokens,
+    todayTokens,
+    sessionTokens,
+    input,
+    cacheRead,
+    output,
+    calls: usageEntry ? usageEntry.calls : 0,
+    cacheHitPct: prompt > 0 ? Math.round((cacheRead / prompt) * 100) : 0,
+    contextPct: runEntry ? runEntry.contextPct : null,
+    contextUsed: runEntry ? runEntry.contextUsed : null,
+    contextWindow: runEntry ? runEntry.contextWindow : null,
+    tokPerSec: runEntry ? runEntry.tokPerSec : null,
+  }
 }
 
 function buildActiveBoard(snapshot, opts) {
@@ -76,6 +268,8 @@ function buildActiveBoard(snapshot, opts) {
   const botById = new Map(bots.map((bot) => [bot.id, bot]))
   const botAliases = boardBotIdAliases(bots)
   const roomById = new Map(rooms.map((room) => [room.id, room]))
+  const catalogIndex = modelCatalogIndex(snapshot.models)
+  const defaultModel = snapshot.defaultModel || ''
   const active = new Map()
 
   function markActive(botId, info, preserveStatus = false, authoritative = false) {
@@ -114,13 +308,64 @@ function buildActiveBoard(snapshot, opts) {
       })
     }
   }
+  const approvalByBot = new Map()
+  for (const item of listOf(work.approvals)) {
+    if (!item || item.answerable === false || !item.botId) continue
+    const canonicalId = resolveBoardBotId(item.botId, botAliases)
+    if (!canonicalId || !botById.has(canonicalId)) continue
+    const reasonText = (item.detail && item.detail.text)
+      || (item.displayReason && (item.displayReason.zh || item.displayReason.en))
+      || item.reason
+      || ''
+    approvalByBot.set(canonicalId, {
+      id: item.id || '',
+      tool: item.tool ? String(item.tool) : '',
+      text: String(reasonText).trim(),
+      ...(item.roomId ? { roomId: item.roomId } : {}),
+    })
+    markActive(canonicalId, {
+      status: 'approval',
+      ...(item.roomId ? { roomId: item.roomId } : {}),
+      ...(item.tool ? { tool: item.tool } : {}),
+      ...(reasonText ? { note: String(reasonText).trim() } : {}),
+    }, false, true)
+  }
+  for (const item of listOf(work.paused)) {
+    if (!item || !item.botId) continue
+    const canonicalId = resolveBoardBotId(item.botId, botAliases)
+    if (!canonicalId || !botById.has(canonicalId)) continue
+    if (!approvalByBot.has(canonicalId)) {
+      approvalByBot.set(canonicalId, {
+        id: item.id || '',
+        tool: '',
+        text: item.status === 'needs_verification' ? '暂停待核验' : '任务已暂停',
+      })
+    }
+    markActive(canonicalId, { status: 'approval' }, true)
+  }
   for (const [botId, status] of Object.entries(activity)) {
     if (status !== 'working' && status !== 'thinking' && status !== 'waiting' && status !== 'alert') continue
-    markActive(botId, { status: status === 'alert' ? 'failed' : status }, false, true)
+    // DS Bot 宿主用 activity='alert' 表示等待用户确认/批准（turns.js approvalsView），不是失败出错；
+    // 真实故障由 bot.blocked / bot.failed 表达。
+    const mapped = status === 'alert' ? 'approval' : status
+    markActive(botId, { status: mapped }, false, true)
   }
   for (const call of privateDelegations) {
-    markActive(call.callerBotId, { status: 'working' }, true)
-    markActive(call.calleeBotId, { status: 'working' }, true)
+    const callerStatus = call.parentStatus === 'waiting' ? 'waiting' : 'working'
+    const calleeHeld = call.status === 'needs_verification' || call.status === 'paused'
+    const calleeStatus = calleeHeld ? 'approval' : (call.status === 'waiting' ? 'waiting' : 'working')
+    if (calleeHeld) {
+      const calleeCanonical = resolveBoardBotId(call.calleeBotId, botAliases)
+      if (calleeCanonical && !approvalByBot.has(calleeCanonical)) {
+        approvalByBot.set(calleeCanonical, {
+          id: call.id || '',
+          tool: '',
+          text: call.status === 'needs_verification' ? '暂停待核验' : '任务已暂停',
+        })
+      }
+    }
+    markActive(call.callerBotId, { status: callerStatus }, true)
+    markActive(call.calleeBotId, { status: calleeStatus }, true)
   }
   for (const [ownerId, info] of Object.entries(waiting)) {
     markActive(ownerId, { status: 'waiting' }, false, true)
@@ -130,7 +375,7 @@ function buildActiveBoard(snapshot, opts) {
 
   if (active.size === 0) {
     return {
-      groups: [], nodes: [], messages: [], scopeOptions: [], activeCount: 0, waitingCount: 0,
+      groups: [], nodes: [], messages: [], scopeOptions: [], activeCount: 0, waitingCount: 0, approvalCount: 0,
     }
   }
 
@@ -199,7 +444,8 @@ function buildActiveBoard(snapshot, opts) {
       from: callerId,
       to: calleeId,
       parentWorkId: call.parentWorkId || '',
-      title: call.parentTitle || call.title || '',
+      parentTitle: call.parentTitle || '',
+      title: call.title || '',
       createdAt: call.createdAt,
     })
   }
@@ -274,15 +520,26 @@ function buildActiveBoard(snapshot, opts) {
     const bot = botById.get(botId)
     // 头像三件套一律走 hostLookOf：跟宿主 ds-bot 的 lookOf() 同一套派生，看板和宿主列表必须是同一只。
     const look = hostLookOf(bot)
+    const info = active.get(botId)
+    const approval = approvalByBot.get(botId) || null
+    const model = resolveBotModel(bot, catalogIndex, defaultModel)
     const name = bot?.name || botId
     return {
       id: botId,
       key: botId,
+      ...(bot && bot.sessionId ? { sessionId: String(bot.sessionId) } : {}),
       name,
       color: look.color,
       shape: look.shape,
-      failed: bot?.blocked !== undefined || bot?.failed === true || active.get(botId).status === 'failed',
-      activeStatus: active.get(botId).status,
+      failed: bot?.blocked !== undefined || bot?.failed === true || info.status === 'failed',
+      activeStatus: info.status,
+      ...(approval ? { approval } : {}),
+      ...(info.since != null ? { since: info.since } : {}),
+      ...(info.tool ? { tool: String(info.tool) } : {}),
+      ...(info.note ? { note: String(info.note) } : {}),
+      ...(model.name ? { model: model.name, modelShort: model.short, modelRef: model.ref } : {}),
+      ...(model.provider ? { providerName: model.provider } : {}),
+      ...(model.engine ? { engine: model.engine } : {}),
       ...(look.image ? { avatar: { image: look.image } } : {}),
       coord: false,
     }
@@ -293,19 +550,28 @@ function buildActiveBoard(snapshot, opts) {
     const memberIds = new Set(component)
     const memberNames = new Set(component.map((id) => botById.get(id)?.name).filter(Boolean))
     const componentPrivateLinks = privateLinks.filter((link) => memberIds.has(link.from) && memberIds.has(link.to))
+    const privateCalleeIds = new Set(componentPrivateLinks.map((link) => link.to))
+    // 多跳私聊链（如 Chief → Q6 → Q7）优先取真正 DAG 根发起人作为主控与标题归属
+    const rootPrivateLink = componentPrivateLinks.find((link) => !privateCalleeIds.has(link.from)) || componentPrivateLinks[0] || null
     const roomIds = [...roomGroups.entries()]
       .filter(([, ids]) => ids.some((id) => memberIds.has(id)))
       .map(([roomId]) => roomId)
     let label = ''
     if (roomIds.length === 1) label = roomById.get(roomIds[0])?.name || roomIds[0]
     else if (roomIds.length > 1) label = (roomById.get(roomIds[0])?.name || roomIds[0]) + ' +' + (roomIds.length - 1)
-    else if (componentPrivateLinks[0]?.title) label = componentPrivateLinks[0].title
-    else {
+    else if (rootPrivateLink?.parentTitle) label = rootPrivateLink.parentTitle
+    else if (componentPrivateLinks.length === 1 && rootPrivateLink?.title) {
+      const rawTitle = String(rootPrivateLink.title).trim()
+      label = rawTitle.length > 28 ? rawTitle.slice(0, 27) + '…' : rawTitle
+    } else if (componentPrivateLinks.length > 1 && rootPrivateLink) {
+      const caller = botById.get(rootPrivateLink.from)
+      label = (caller?.name || rootPrivateLink.from) + ' · 派活协作'
+    } else {
       const primary = component.map((id) => botById.get(id)).filter(Boolean)
         .sort((a, b) => a.name.localeCompare(b.name))[0]
       label = (primary?.name || component[0]) + ' · 协作'
     }
-    const privateTaskId = componentPrivateLinks[0]?.parentWorkId
+    const privateTaskId = rootPrivateLink?.parentWorkId
     const groupId = roomIds.length === 1 ? 'room:' + roomIds[0] : 'task:' + (privateTaskId || component.slice().sort()[0])
 
     const groupEvents = relevantEvents.filter((event) => {
@@ -355,7 +621,7 @@ function buildActiveBoard(snapshot, opts) {
     const roomAdminId = resolveBoardBotId(rawAdminId, botAliases)
     const coordId = roomAdminId && memberIds.has(roomAdminId)
       ? roomAdminId
-      : componentPrivateLinks[0]?.from || component.find((id) => waitLinks.some((link) => link.from === id)) || component[0]
+      : rootPrivateLink?.from || component.find((id) => waitLinks.some((link) => link.from === id)) || component[0]
     for (const node of nodes) node.coord = node.id === coordId
 
     const messages = allEvents.map((event, index) => ({
@@ -372,7 +638,17 @@ function buildActiveBoard(snapshot, opts) {
       ...(event.relation ? { relation: event.relation } : {}),
       ...(event.parentWorkId ? { parentWorkId: event.parentWorkId } : {}),
     }))
-    groups.push({ id: groupId, label, nodes, messages, coordId })
+    const primaryRoomId = roomIds.length === 1 ? roomIds[0] : null
+    const primaryRoom = primaryRoomId ? roomById.get(primaryRoomId) : null
+    const roomSessionId = primaryRoom ? (primaryRoom.sessionId || primaryRoom.id) : null
+    groups.push({
+      id: groupId,
+      label,
+      nodes,
+      messages,
+      coordId,
+      ...(primaryRoomId ? { roomId: primaryRoomId, roomSessionId: roomSessionId || primaryRoomId } : {}),
+    })
   }
 
   groups.sort((a, b) => a.label.localeCompare(b.label))
@@ -380,7 +656,8 @@ function buildActiveBoard(snapshot, opts) {
   const nodes = groups.flatMap((group) => group.nodes)
   const messages = groups.flatMap((group) => group.messages)
   const waitingCount = nodes.filter((node) => node.activeStatus === 'waiting').length
+  const approvalCount = nodes.filter((node) => node.activeStatus === 'approval').length
   return {
-    groups, nodes, messages, scopeOptions, activeCount: active.size, waitingCount,
+    groups, nodes, messages, scopeOptions, activeCount: active.size, waitingCount, approvalCount,
   }
 }

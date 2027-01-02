@@ -31,6 +31,13 @@ function desktopThemeVars(themeName, manualTheme = false) {
     '--dsb-shadow-card': '0 20px 44px -22px rgba(0,0,0,.45)',
     '--dsb-name-shadow': 'none',
     '--dsb-scroll': 'var(--bt-line-2, rgba(20,20,20,.15))',
+    '--dsb-pill-bg': 'var(--bt-card, ' + (dark ? 'rgba(22,25,34,.92)' : 'rgba(255,255,255,.95)') + ')',
+    '--dsb-pill-border': 'var(--bt-line-2, ' + (dark ? 'rgba(255,255,255,.14)' : 'rgba(20,20,20,.14)') + ')',
+    '--dsb-pill-model': 'var(--bt-ink-2, ' + (dark ? 'rgba(242,242,242,.84)' : '#24304a') + ')',
+    '--dsb-pill-tok': dark ? '#7ae0ff' : '#066fa8',
+    '--dsb-tip-bg': 'var(--bt-card, ' + (dark ? '#1c1f28' : '#ffffff') + ')',
+    '--dsb-tip-border': 'var(--bt-line-2, ' + (dark ? 'rgba(255,255,255,.14)' : 'rgba(20,20,20,.14)') + ')',
+    '--dsb-tip-shadow': dark ? '0 16px 38px -10px rgba(0,0,0,.72)' : '0 14px 34px -12px rgba(20,32,72,.26)',
   }
 }
 
@@ -45,24 +52,28 @@ function installDesktopPlugin(ctx) {
   function DesktopTabBody(props) {
     const [themeName, toggleTheme, manualTheme] = useBoardTheme()
     const actions = props && props.actions
+    const visible = (!props || props.visible !== false) && (!props || props.active !== false)
+    const currentSessionId = props && props.sessionId ? String(props.sessionId) : ''
     return React.createElement(BoardBody, {
-      active: true,
+      active: visible,
       themeName,
       themeVars: desktopThemeVars(themeName, manualTheme),
+      currentSessionId,
       onToggleTheme: toggleTheme,
       onOpenSession: (detail) => {
         const info = detail || {}
-        const botId = info.botId || info.key || ''
+        const targetId = info.roomId || info.botId || info.sessionId || info.key || ''
+        if (!targetId || info.isUser || targetId === '__user__') return
         try {
           if (actions && typeof actions.openSession === 'function') {
-            actions.openSession(botId)
-            mark('desktop-open-session ok ' + botId)
+            actions.openSession(targetId)
+            mark('desktop-open-session ok ' + targetId)
             return
           }
         } catch (error) {
           mark('desktop-open-session fail ' + String(error && error.message ? error.message : error))
         }
-        mark('desktop-open-session unavailable ' + botId)
+        mark('desktop-open-session unavailable ' + targetId)
       },
     })
   }
@@ -70,7 +81,7 @@ function installDesktopPlugin(ctx) {
   ctx.slot({
     name: 'sidebar.right.pane.tab',
     id: 'dsbot-starboard',
-    meta: { label: 'Starboard', icon: BrandMark },
+    meta: { label: 'Starboard', icon: BrandMark, width: { min: 320, initial: 440, max: 800 } },
   }, DesktopTabBody)
   mark('desktop-apply-ok')
 }

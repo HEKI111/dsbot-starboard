@@ -18,6 +18,7 @@ function inline(name) {
 }
 
 const tokens = read('design-tokens.js')
+const gl = inline('starboard-gl.js')
 const view = inline('board-view.js')
 const charsData = read('characters-data.js')
 const charsView = inline('characters-view.js')
@@ -35,9 +36,11 @@ ${tokens}
     // 角色数据必须在工厂顶层：boardViewModule 和 globalData 都要读它。
 ${charsData}
 
-    // 视图 + 角色渲染 + 样式文本各自一个作用域，避免同名工具函数互相覆盖。
+    // 视图 + GPU 引擎 + 角色渲染 + 样式文本各自一个作用域，避免同名工具函数互相覆盖。
     const boardViewModule = (function () {
 ${charsView}
+
+${gl}
 
 ${view}
       return { createBoardView, hiveStyleText, hostLookOf }

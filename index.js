@@ -27,6 +27,7 @@ function readPrivateDelegations(rt) {
       callerBotId: call.callerBotId,
       calleeBotId: call.calleeBotId,
       status: child.status,
+      parentStatus: parent.status,
       deliveryStatus: call.deliveryStatus,
       title: child.title || '',
       parentTitle: parent.title || '',

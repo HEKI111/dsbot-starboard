@@ -1,15 +1,24 @@
-// Starboard · 星轨蜂巢视图。由 .build-client.cjs 内联；不能有 import/export。
+// Starboard · 星轨蜂巢视图（WebGL 加速 + 模型/Token 遥测 + 悬停聚焦）。
+// 由 .build-client.cjs / .build-desktop.cjs 内联；不能有 import/export。
 // 宿主只提供 React.createElement，所以整份视图用 h() 手写，不依赖 JSX。
 //
-//   关系  edgesOf       最后一条真实消息的 @ = 派活；synthetic = 等待
-//   布局  layoutHive    主控居中，其余绕椭圆星轨；环上放不下时自动缩小舱体
+//   关系  edgesOf       最后一条真实消息的 @ = 派活；synthetic = 等待 / 私聊委派
+//   布局  layoutHive    主控居中，其余绕椭圆星轨；开启模型/Token 遥测时自动预留标签空间
 //         layoutStrip   主控在左、团队在右一到两排（多任务同屏、纵向不够时）
-//   布线  routeBeam     径向走直线；环上互连走外弧/内弧，避开舱体与名字
-//   渲染  HiveStage / HiveCard / HiveCanvas / HiveHud / HiveTabs / HiveDock / HiveEmpty
+//   布线  routeBeam     径向走直线；环上互连走外弧/内弧，避开舱体、名字与遥测徽章
+//   渲染  HiveGlStage（WebGL / Canvas2D）+ 轻量 GPU 合成舱体 + 悬停聚焦浮卡
 
-const HIVE_STATUS_TEXT = { working: '工作中', thinking: '思考中', waiting: '等回执', failed: '失败', user: '你' }
+const HIVE_STATUS_TEXT = {
+  working: '工作中',
+  thinking: '思考中',
+  waiting: '等回执',
+  approval: '待确认',
+  failed: '失败',
+  idle: '待命',
+  user: '你',
+}
 
-// DS Bot 原生 Bot 色 → 身份辉光（rgb 分量，CSS 里用 rgba(var(--dsb-tint), a)）
+// DS Bot 原生 Bot 色 → 身份辉光（rgb 分量，WebGL 与 CSS 共用）
 const HIVE_TINT = {
   deepseek: '124,141,255', blue: '99,179,255', violet: '192,140,255', orange: '255,179,107',
   green: '111,224,168', cyan: '111,216,232', magenta: '255,140,198', rose: '255,168,192',
@@ -27,9 +36,8 @@ const HIVE_MODES = {
 }
 const BEAM_FLOOR = 34   // 再窄的面板也至少留这么长一截光束
 const LABEL_MIN_READABLE = 46   // 名字块宽度低于这个值就只剩「DS…」这种残桩，不如整个收起（悬停可看）
+const TELEMETRY_PILL_H = 26     // 模型 + Token 遥测胶囊额外高度（含间距与底边安全余量）
 
-// 一档密度的「最小舒适宽度」：主控 + 两颗卫星 + 两侧光束 + 左右留白。
-// 舞台比它窄就整体等比收紧（舱体 / 名字块 / 留白一起缩），宽了保持标准尺寸——侧栏拖窄时自动变小。
 function naturalWidthOf(modeKey) {
   const M = HIVE_MODES[modeKey] || HIVE_MODES.duo
   return M.coord + 2 * M.pod + 2 * M.beam + 2 * M.padX
@@ -40,19 +48,80 @@ function densityOf(modeKey, W) {
   return Math.max(0.55, Math.min(1, (W - 8) / naturalWidthOf(modeKey)))
 }
 
-// 面板宽度 → 外围 chrome（HUD / 页签 / 待机坞 / 卡片圆角）的密度系数，1 = 标准
 function chromeDensityOf(width) {
   if (!width) return 1
   return Math.max(0.7, Math.min(1, width / 460))
 }
 
-const HIVE_HEAD_H = 28   // 任务卡头部高度，与 .dsb-task__head 的盒模型一致
-const HIVE_GAP = 12      // 卡片间距
-const HIVE_PAD_X = 12    // 画布左右内边距
-const HIVE_PAD_Y = 16    // 画布上下内边距合计
+const HIVE_HEAD_H = 28
+const HIVE_GAP = 12
+const HIVE_PAD_X = 12
+const HIVE_PAD_Y = 16
 
 function singleTaskFills(naturalTotal, canvasHeight) {
   return naturalTotal <= canvasHeight - HIVE_PAD_Y + 1
+}
+
+function formatTokensShort(count) {
+  if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) return ''
+  if (count === 0) return '0'
+  const trim = (value) => {
+    const text = value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2)
+    return text.includes('.') ? text.replace(/\.?0+$/, '') : text
+  }
+  const units = [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']]
+  for (const [size, unit] of units) {
+    if (count >= size * 0.9995) return trim(count / size) + unit
+  }
+  return String(Math.round(count))
+}
+
+function formatElapsed(since) {
+  const ts = typeof since === 'number' && Number.isFinite(since) ? since : (typeof since === 'string' ? Date.parse(since) : NaN)
+  if (!Number.isFinite(ts)) return ''
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000))
+  if (sec < 60) return sec + 's'
+  const min = Math.floor(sec / 60)
+  if (min < 60) return min + 'm ' + (sec % 60) + 's'
+  const hr = Math.floor(min / 60)
+  return hr + 'h ' + (min % 60) + 'm'
+}
+
+function localModelInfo(bot, catalogMap, defaultModel) {
+  if (!bot) return { name: '', short: '', ref: '', provider: '', engine: '' }
+  if (bot.model && bot.modelShort) {
+    return {
+      name: bot.model,
+      short: bot.modelShort,
+      ref: bot.modelRef || '',
+      provider: bot.providerName || '',
+      engine: bot.engine || '',
+    }
+  }
+  const rawRef = String(bot.modelRef || bot.model || bot.appliedModel || defaultModel || '').trim()
+  const strip = (s) => {
+    const idx = s.indexOf('/')
+    return idx >= 0 ? s.slice(idx + 1) : s
+  }
+  const prov = (s) => {
+    const idx = s.indexOf('/')
+    return idx > 0 ? s.slice(0, idx) : ''
+  }
+  const entry = rawRef && catalogMap ? (catalogMap.get(rawRef) || catalogMap.get(strip(rawRef))) : null
+  const engine = typeof bot.engine === 'string' ? bot.engine.trim() : ''
+  const name = String((entry && entry.name) || strip(rawRef) || engine || '').trim()
+  let short = strip(name)
+  const dotIdx = short.indexOf(' · ')
+  if (dotIdx >= 3) short = short.slice(0, dotIdx).trim()
+  const trimmed = short.replace(/\s*\([^)]{2,36}\)\s*$/, '').trim()
+  if (trimmed.length >= 4) short = trimmed
+  return {
+    name,
+    short,
+    ref: rawRef,
+    provider: String((entry && entry.providerName) || prov(rawRef) || '').trim(),
+    engine,
+  }
 }
 
 function hiveStyleText() {
@@ -61,15 +130,10 @@ function hiveStyleText() {
     '  font-family: var(--dsb-font); color: var(--dsb-text-1); -webkit-font-smoothing: antialiased;',
     '  background: radial-gradient(130% 80% at 50% -10%, var(--dsb-stage-2) 0%, var(--dsb-stage-1) 46%, var(--dsb-stage-0) 100%); }',
     '.dsb-root *, .dsb-root *::before, .dsb-root *::after { box-sizing: border-box; }',
-    '.dsb-root::before { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .5;',
-    '  background-image: radial-gradient(var(--dsb-star) .8px, transparent 1.1px), radial-gradient(var(--dsb-star) .6px, transparent 1px);',
-    '  background-size: 58px 58px, 97px 97px; background-position: 0 0, 31px 47px;',
-    '  -webkit-mask-image: radial-gradient(120% 90% at 50% 30%, #000 0%, transparent 78%);',
-    '          mask-image: radial-gradient(120% 90% at 50% 30%, #000 0%, transparent 78%); }',
 
     // ── HUD ──（--dsb-k = 面板密度：侧栏拖窄时外围 chrome 一起收紧）
-    '.dsb-hud { position: relative; z-index: 1; flex: 0 0 auto; padding: calc(12px * var(--dsb-k, 1)) calc(14px * var(--dsb-k, 1)) calc(10px * var(--dsb-k, 1)); display: grid;',
-    '  grid-template-columns: auto 1fr auto; column-gap: calc(10px * var(--dsb-k, 1)); row-gap: calc(9px * var(--dsb-k, 1)); align-items: center; }',
+    '.dsb-hud { position: relative; z-index: 2; flex: 0 0 auto; padding: calc(12px * var(--dsb-k, 1)) calc(14px * var(--dsb-k, 1)) calc(10px * var(--dsb-k, 1)); display: grid;',
+    '  grid-template-columns: auto 1fr auto; column-gap: calc(10px * var(--dsb-k, 1)); row-gap: calc(8px * var(--dsb-k, 1)); align-items: center; }',
     '.dsb-hud__brand { width: calc(34px * var(--dsb-k, 1)); height: calc(34px * var(--dsb-k, 1)); border-radius: calc(11px * var(--dsb-k, 1)); display: grid; place-items: center; color: #fff;',
     '  background: linear-gradient(140deg, #6f80ff 0%, #4d6bfe 45%, #2f49d8 100%);',
     '  box-shadow: 0 0 0 1px rgba(255,255,255,.14) inset, 0 8px 22px -8px rgba(77,107,254,.9); }',
@@ -77,34 +141,38 @@ function hiveStyleText() {
     '.dsb-hud__live { width: 7px; height: 7px; border-radius: 50%; background: var(--dsb-ok);',
     '  box-shadow: 0 0 0 3px rgba(43,217,138,.18); animation: dsb-pulse 2.4s ease-in-out infinite; }',
     '.dsb-hud__live[data-stale="true"] { background: var(--dsb-wait); box-shadow: 0 0 0 3px rgba(242,184,75,.18); animation: none; }',
-    '.dsb-hud__sub { margin-top: 2px; font-size: max(10px, calc(11.5px * var(--dsb-k, 1))); color: var(--dsb-text-3); display: flex; gap: 6px; align-items: center; white-space: nowrap; }',
+    '.dsb-hud__sub { margin-top: 2px; font-size: max(10px, calc(11.5px * var(--dsb-k, 1))); line-height: 1.35; color: var(--dsb-text-3); display: flex; flex-wrap: wrap; row-gap: 3px; column-gap: 5px; align-items: center; font-variant-numeric: tabular-nums; }',
+    '.dsb-hud__sub > span { white-space: nowrap; }',
     '.dsb-hud__sub b { font-family: var(--dsb-mono); font-weight: 600; color: var(--dsb-text-2); }',
     '.dsb-hud__sub .dsb-amber { color: var(--dsb-wait); }',
+    '.dsb-hud__sub .dsb-tok-sum { color: var(--dsb-pill-tok); }',
+    '.dsb-hud__tok { padding: 0.5px 6px; border-radius: 99px; background: var(--dsb-pill-bg); border: 1px solid var(--dsb-pill-border); font-size: max(10px, calc(10.5px * var(--dsb-k, 1))); color: var(--dsb-text-2); }',
     '.dsb-hud__actions { display: flex; gap: calc(6px * var(--dsb-k, 1)); }',
     '.dsb-hud__btn { width: calc(30px * var(--dsb-k, 1)); height: calc(30px * var(--dsb-k, 1)); border-radius: calc(9px * var(--dsb-k, 1)); border: 1px solid var(--dsb-hair); padding: 0;',
     '  background: var(--dsb-card); color: var(--dsb-text-2); display: grid; place-items: center; cursor: pointer;',
-    '  transition: background-color .15s ease, border-color .15s ease, color .15s ease; }',
+    '  transition: background-color .15s ease, border-color .15s ease, color .15s ease, transform .15s ease; }',
     '.dsb-hud__btn:hover { color: var(--dsb-text-1); border-color: var(--dsb-card-border); }',
+    '.dsb-hud__btn:active { transform: translateY(1px); }',
     '.dsb-hud__btn[data-active="true"] { color: var(--dsb-accent-2); border-color: rgba(124,141,255,.45); background: rgba(77,107,254,.14); }',
     '.dsb-hud__btn:focus-visible, .dsb-tab:focus-visible, .dsb-retry:focus-visible, .dsb-dock__item:focus-visible { outline: 2px solid var(--dsb-accent-2); outline-offset: 2px; }',
     '.dsb-hud__meter { grid-column: 1 / -1; height: 4px; border-radius: 99px; display: flex; gap: 3px; }',
-    '.dsb-hud__meter i { display: block; height: 100%; border-radius: 99px; }',
-    '.dsb-hud__meter .dsb-m-work { background: linear-gradient(90deg, var(--dsb-accent), var(--dsb-cyan)); box-shadow: 0 0 12px rgba(98,214,255,.45); }',
+    '.dsb-hud__meter i { display: block; height: 100%; border-radius: 99px; transition: flex-grow .25s ease; }',
+    '.dsb-hud__meter .dsb-m-work { background: linear-gradient(90deg, var(--dsb-accent), var(--dsb-cyan)); }',
     '.dsb-hud__meter .dsb-m-wait { background: var(--dsb-wait); }',
     '.dsb-hud__meter .dsb-m-idle { background: var(--dsb-orbit); }',
 
     // ── 任务页签 ──
-    '.dsb-tabs { position: relative; z-index: 1; flex: 0 0 auto; display: flex; gap: calc(6px * var(--dsb-k, 1)); padding: 0 calc(14px * var(--dsb-k, 1)) calc(10px * var(--dsb-k, 1)); overflow-x: auto; scrollbar-width: none; }',
+    '.dsb-tabs { position: relative; z-index: 2; flex: 0 0 auto; display: flex; gap: calc(6px * var(--dsb-k, 1)); padding: 0 calc(14px * var(--dsb-k, 1)) calc(10px * var(--dsb-k, 1)); overflow-x: auto; scrollbar-width: none; }',
     '.dsb-tabs::-webkit-scrollbar { display: none; }',
     '.dsb-tab { flex: 0 0 auto; height: calc(26px * var(--dsb-k, 1)); padding: 0 calc(11px * var(--dsb-k, 1)) 0 calc(9px * var(--dsb-k, 1)); border-radius: 99px; display: inline-flex; align-items: center; gap: calc(6px * var(--dsb-k, 1));',
     '  font: inherit; font-size: max(10.5px, calc(11.5px * var(--dsb-k, 1))); font-weight: 600; color: var(--dsb-text-2); background: var(--dsb-card);',
     '  border: 1px solid var(--dsb-hair); white-space: nowrap; cursor: pointer;',
     '  transition: background-color .15s ease, border-color .15s ease, color .15s ease; }',
-    '.dsb-tab i { width: 6px; height: 6px; border-radius: 50%; background: rgb(var(--dsb-tint, 124,141,255)); box-shadow: 0 0 8px rgb(var(--dsb-tint, 124,141,255)); }',
+    '.dsb-tab i { width: 6px; height: 6px; border-radius: 50%; background: rgb(var(--dsb-tint, 124,141,255)); }',
     '.dsb-tab:hover { color: var(--dsb-text-1); }',
     '.dsb-tab[aria-pressed="true"] { color: var(--dsb-text-1); background: rgba(77,107,254,.16); border-color: rgba(124,141,255,.5); }',
 
-    // ── 画布与任务卡 ──
+    // ── 画布与任务卡（contain 隔离重排，消除全页联动） ──
     '.dsb-canvas { position: relative; z-index: 1; flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto;',
     '  padding: 2px 12px 14px; display: grid; grid-template-columns: 1fr; grid-auto-rows: max-content; gap: 12px;',
     '  align-content: start; align-items: stretch; scrollbar-width: thin; scrollbar-color: var(--dsb-scroll) transparent; }',
@@ -115,43 +183,65 @@ function hiveStyleText() {
     '.dsb-canvas::-webkit-scrollbar { width: 6px; }',
     '.dsb-canvas::-webkit-scrollbar-thumb { background: var(--dsb-scroll); border-radius: 99px; }',
     '.dsb-canvas::-webkit-scrollbar-track { background: transparent; }',
-    '.dsb-task { position: relative; display: flex; flex-direction: column; border-radius: calc(18px * var(--dsb-k, 1)); border: 1px solid var(--dsb-card-border);',
+    '.dsb-task { position: relative; contain: layout style; display: flex; flex-direction: column; border-radius: calc(18px * var(--dsb-k, 1)); border: 1px solid var(--dsb-card-border);',
     '  background: var(--dsb-card); box-shadow: var(--dsb-shadow-card), inset 0 1px 0 var(--dsb-card-hi); overflow: hidden; }',
-    '.dsb-task::before { content: ""; position: absolute; inset: 0; pointer-events: none;',
-    '  background: radial-gradient(120% 90% at 50% -20%, rgba(var(--dsb-card-tint, 124,141,255), .22), transparent 62%); }',
-    '.dsb-task__head { position: relative; display: flex; align-items: center; gap: calc(8px * var(--dsb-k, 1)); padding: calc(10px * var(--dsb-k, 1)) calc(12px * var(--dsb-k, 1)) 0; height: 28px; flex: 0 0 auto; }',
+    '.dsb-task__head { position: relative; z-index: 2; display: flex; align-items: center; gap: calc(8px * var(--dsb-k, 1)); padding: calc(10px * var(--dsb-k, 1)) calc(12px * var(--dsb-k, 1)) 0; height: 28px; flex: 0 0 auto; }',
     '.dsb-task__dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; background: rgb(var(--dsb-card-tint, 124,141,255));',
-    '  box-shadow: 0 0 10px rgb(var(--dsb-card-tint, 124,141,255)); }',
+    '  box-shadow: 0 0 8px rgba(var(--dsb-card-tint, 124,141,255), .75); }',
     '.dsb-task__name { font-size: max(11px, calc(12.5px * var(--dsb-k, 1))); font-weight: 700; letter-spacing: .01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }',
-    '.dsb-task__stats { margin-left: auto; font-size: max(10px, calc(11px * var(--dsb-k, 1))); color: var(--dsb-text-3); display: flex; gap: 6px; align-items: center; white-space: nowrap; flex: 0 0 auto; }',
+    '.dsb-task__name--link { padding: 0; border: 0; background: none; color: inherit; font-family: inherit; text-align: left; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; max-width: 100%; border-radius: 4px; transition: color .14s ease; }',
+    '.dsb-task__name--link:hover { color: var(--dsb-accent-2); }',
+    '.dsb-task__name--link:focus-visible { outline: 2px solid var(--dsb-accent-2); outline-offset: 2px; }',
+    '.dsb-task__name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }',
+    '.dsb-task__jump { font-size: 10px; opacity: 0; flex: 0 0 auto; transition: opacity .14s ease; }',
+    '.dsb-task__name--link:hover .dsb-task__jump, .dsb-task__name--link:focus-visible .dsb-task__jump { opacity: .82; }',
+    '.dsb-task__legend { display: inline-flex; align-items: center; gap: 8px; margin-left: 6px; font-size: 10px; color: var(--dsb-text-3); flex: 0 0 auto; }',
+    '.dsb-task__legend span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }',
+    '.dsb-task__legend i { display: inline-block; width: 12px; height: 2px; border-radius: 99px; }',
+    '.dsb-task__legend .dsb-leg-cur { background: linear-gradient(90deg, var(--dsb-accent), var(--dsb-cyan)); }',
+    '.dsb-task__legend .dsb-leg-wait { background: repeating-linear-gradient(90deg, var(--dsb-wait) 0 4px, transparent 4px 7px); }',
+    '.dsb-task__stats { margin-left: auto; font-size: max(10px, calc(11px * var(--dsb-k, 1))); color: var(--dsb-text-3); display: flex; gap: 6px; align-items: center; white-space: nowrap; flex: 0 0 auto; font-variant-numeric: tabular-nums; }',
     '.dsb-task__stats b { font-family: var(--dsb-mono); font-weight: 600; color: var(--dsb-text-2); }',
     '.dsb-task__stats .dsb-amber { color: var(--dsb-wait); }',
     '.dsb-stage { position: relative; flex: 1 1 auto; min-height: 0; }',
-    '.dsb-beams { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }',
+    '.dsb-gl-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; z-index: 0; }',
+    '.dsb-beams { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 0; }',
     '.dsb-orbit { fill: none; stroke: var(--dsb-orbit); stroke-width: 1; stroke-dasharray: 2 7; stroke-linecap: round; }',
 
-    // ── 角色舱（玻璃舱） ──
-    // .dsb-pod 的原点 = 舱体圆心；名字块绝对定位在圆心下方或上方，光束端点才能对准。
-    '.dsb-pod { position: absolute; width: 0; height: 0; margin: 0; padding: 0; border: 0; background: none;',
-    '  font: inherit; color: inherit; text-align: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }',
+    // ── 角色舱（纯 GPU transform 合成，去掉动画元素上的 drop-shadow 滤波） ──
+    '.dsb-pod { position: absolute; z-index: 1; width: 0; height: 0; margin: 0; padding: 0; border: 0; background: none;',
+    '  font: inherit; color: inherit; text-align: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent;',
+    '  transition: opacity .16s ease; }',
+    '.dsb-pod--dimmed { opacity: .38; }',
+    '.dsb-pod--focused { z-index: 4; }',
     '.dsb-pod--static { cursor: default; }',
     '.dsb-pod:focus { outline: none; }',
-    '.dsb-pod:focus-visible .dsb-pod__body { box-shadow: 0 0 0 2px var(--dsb-accent-2), var(--dsb-pod-shadow); }',
-    '.dsb-pod:hover .dsb-pod__body { filter: brightness(1.08); }',
+    '.dsb-pod:focus-visible .dsb-pod__body { box-shadow: 0 0 0 2px var(--dsb-accent-2), var(--dsb-pod-shadow); transform: scale(1.06); }',
+    '.dsb-pod:hover .dsb-pod__body { transform: scale(1.06); }',
+    '.dsb-pod--static:hover .dsb-pod__body { transform: none; }',
+    // SVG 降级时仍保留光晕类定义（WebGL 激活时由 GPU 统一绘制，不创建 DOM 节点）
     '.dsb-pod__glow { position: absolute; top: calc(var(--dsb-pod) / -2 - 10px); left: calc(var(--dsb-pod) / -2 - 10px);',
     '  width: calc(var(--dsb-pod) + 20px); height: calc(var(--dsb-pod) + 20px); border-radius: 50%; pointer-events: none;',
     '  background: radial-gradient(circle, rgba(var(--dsb-tint), .34) 0%, rgba(var(--dsb-tint), .10) 44%, transparent 70%); }',
     '.dsb-pod__body { position: absolute; top: calc(var(--dsb-pod) / -2); left: calc(var(--dsb-pod) / -2); width: var(--dsb-pod); height: var(--dsb-pod);',
-    '  border-radius: 50%; display: grid; place-items: center; background: var(--dsb-pod-bg); box-shadow: var(--dsb-pod-shadow);',
-    '  transition: filter .15s ease; }',
+    '  contain: layout style; border-radius: 50%; display: grid; place-items: center; background: var(--dsb-pod-bg); box-shadow: var(--dsb-pod-shadow);',
+    '  transition: transform .16s ease, box-shadow .16s ease; }',
     '.dsb-pod__body::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 1px solid var(--dsb-pod-ring); pointer-events: none; }',
-    '.dsb-pod__char { position: relative; display: grid; place-items: center; filter: drop-shadow(0 3px 6px rgba(0,0,0,.45));',
-    '  animation: dsb-ava-work 2.4s ease-in-out infinite; animation-delay: var(--dsb-ava-delay, 0s); }',
-    // 头像动效：按状态换动作，幅度都压得很小，别抢光束的戏
+    '.dsb-pod[data-current="true"] .dsb-pod__body::after { border-color: var(--dsb-accent-2); box-shadow: inset 0 0 0 1px rgba(139,155,255,.35); }',
+    '.dsb-pod__badge { position: absolute; top: -2px; right: -2px; z-index: 3; width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center;',
+    '  font-size: 10px; font-weight: 800; line-height: 1; color: #fff; border: 1.5px solid var(--dsb-stage-1); box-shadow: 0 2px 6px rgba(0,0,0,.35); pointer-events: none; }',
+    '.dsb-pod__badge--approval { background: #e8960c; }',
+    '.dsb-pod__badge--failed { background: #e03344; }',
+    '.dsb-pod__char { position: relative; display: grid; place-items: center;',
+    '  animation: dsb-ava-work 2.6s ease-in-out infinite; animation-delay: var(--dsb-ava-delay, 0s); }',
     '.dsb-pod--thinking .dsb-pod__char { animation: dsb-ava-think 3.4s ease-in-out infinite; }',
-    '.dsb-pod--waiting .dsb-pod__char { animation: dsb-ava-breathe 2.2s ease-in-out infinite; }',
+    '.dsb-pod--waiting .dsb-pod__char { animation: dsb-ava-breathe 2.4s ease-in-out infinite; }',
+    '.dsb-pod--approval .dsb-pod__char { animation: dsb-ava-breathe 2.0s ease-in-out infinite; }',
     '.dsb-pod--failed .dsb-pod__char { animation: dsb-ava-shake 6s ease-in-out infinite; }',
+    '.dsb-pod--idle .dsb-pod__char { animation: none; }',
     '.dsb-pod--user .dsb-pod__char { animation: none; }',
+    // 多 Bot 密集视图下停掉每个 SVG 角色的持续 CSS 动画（动态全部交由 WebGL GPU 环与彗尾光束承担，零多合成层抖动）
+    '.dsb-task[data-dense="true"] .dsb-pod__char { animation: none !important; }',
     '.dsb-pod__char img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }',
     '.dsb-pod__user { display: grid; place-items: center; color: var(--dsb-text-2); }',
     '.dsb-pod__letter { font-size: 12px; font-weight: 700; color: var(--dsb-text-2); }',
@@ -162,14 +252,15 @@ function hiveStyleText() {
     '.dsb-pod--working .dsb-pod__ring .dsb-arc { stroke: var(--dsb-accent-2); stroke-linecap: round; stroke-dasharray: 34 96; transform-origin: 50% 50%; animation: dsb-spin 2.6s linear infinite; }',
     '.dsb-pod--thinking .dsb-pod__ring .dsb-arc { stroke: var(--dsb-cyan); stroke-linecap: round; stroke-dasharray: 12 20; transform-origin: 50% 50%; animation: dsb-spin 3.4s linear infinite; }',
     '.dsb-pod--waiting .dsb-pod__ring .dsb-arc { stroke: var(--dsb-wait); stroke-linecap: round; stroke-dasharray: 5 7; transform-origin: 50% 50%; animation: dsb-breathe 2.2s ease-in-out infinite; }',
+    '.dsb-pod--approval .dsb-pod__ring .dsb-arc { stroke: var(--dsb-wait); stroke-linecap: round; stroke-dasharray: 96 0; transform-origin: 50% 50%; animation: dsb-breathe 1.8s ease-in-out infinite; }',
     '.dsb-pod--failed .dsb-pod__ring .dsb-arc { stroke: var(--dsb-fail); stroke-linecap: round; stroke-dasharray: 96 0; }',
+    '.dsb-pod--idle .dsb-pod__ring .dsb-arc { stroke: var(--dsb-orbit); stroke-linecap: round; stroke-dasharray: 4 6; animation: none; }',
     '.dsb-pod--user .dsb-pod__ring .dsb-arc { stroke: var(--dsb-text-3); stroke-linecap: round; stroke-dasharray: 2 6; }',
     '.dsb-pod__pulse { position: absolute; top: calc(var(--dsb-pod) / -2 - 5px); left: calc(var(--dsb-pod) / -2 - 5px);',
     '  width: calc(var(--dsb-pod) + 10px); height: calc(var(--dsb-pod) + 10px); border-radius: 50%; border: 1.5px solid var(--dsb-wait);',
     '  opacity: 0; animation: dsb-ripple 2.2s ease-out infinite; pointer-events: none; }',
-    // 标签宽度由布局算好（--dsb-label-w），不用 max-content：标签绝对定位在 0 宽的舱体里，
-    // 内在尺寸在宿主里会被算成随机宽度（出现过「Software En…」这种误截断）。
-    // 名字块字号固定 12px / 10.5px：窄面板里只缩舱体与留白，字号再小会截断且难读
+
+    // ── 标签与模型/Token 遥测胶囊 ──
     '.dsb-pod__label { position: absolute; left: 0; top: calc(var(--dsb-pod) / 2 + 7px); transform: translateX(calc(-50% + var(--dsb-shift, 0px)));',
     '  display: flex; flex-direction: column; align-items: center; pointer-events: none; width: var(--dsb-label-w, max-content); }',
     '.dsb-pod--up .dsb-pod__label { top: auto; bottom: calc(var(--dsb-pod) / 2 + 7px); flex-direction: column-reverse; }',
@@ -183,21 +274,28 @@ function hiveStyleText() {
     '.dsb-pod--working .dsb-pod__meta { color: var(--dsb-accent-2); }',
     '.dsb-pod--thinking .dsb-pod__meta { color: var(--dsb-cyan); }',
     '.dsb-pod--waiting .dsb-pod__meta { color: var(--dsb-wait); }',
+    '.dsb-pod--approval .dsb-pod__meta { color: var(--dsb-wait); font-weight: 600; }',
     '.dsb-pod--failed .dsb-pod__meta { color: var(--dsb-fail); }',
+    '.dsb-pod--idle .dsb-pod__meta { color: var(--dsb-text-3); }',
+    '.dsb-pod__telemetry { margin-top: 3px; display: inline-flex; align-items: center; gap: 4px; max-width: var(--dsb-tel-max, 146px);',
+    '  padding: 1.5px 6px; border-radius: 99px; background: var(--dsb-pill-bg); border: 1px solid var(--dsb-pill-border);',
+    '  font-family: var(--dsb-mono); font-size: 10px; line-height: 1.25; white-space: nowrap; font-variant-numeric: tabular-nums; }',
+    '.dsb-pod--up .dsb-pod__telemetry { margin-top: 0; margin-bottom: 3px; }',
+    '.dsb-pod__model { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dsb-pill-model); font-weight: 550; }',
+    '.dsb-pod__tokens { flex: 0 0 auto; color: var(--dsb-pill-tok); font-weight: 650; }',
+    '.dsb-pod__model + .dsb-pod__tokens { padding-left: 4px; border-left: 1px solid var(--dsb-hair); }',
     '.dsb-pod__crown { flex: 0 0 auto; height: 13px; padding: 0 5px; border-radius: 99px;',
     '  font-size: 9px; font-weight: 700; letter-spacing: .04em; display: inline-flex; align-items: center; color: #0b1020; white-space: nowrap;',
     '  text-shadow: none; background: linear-gradient(180deg, #ffe9a8, #f2b84b); box-shadow: 0 3px 8px -4px rgba(242,184,75,.8); }',
     '.dsb-pod--user .dsb-pod__name { color: var(--dsb-text-2); }',
     '.dsb-pod--user .dsb-pod__body { background: radial-gradient(circle at 50% 28%, rgba(255,255,255,.12), rgba(255,255,255,.03) 70%); }',
 
-    // 紧凑模式（多任务同屏）：只留名字，状态靠环与色
     '.dsb-task[data-mode="crowd"] .dsb-pod__label { top: calc(var(--dsb-pod) / 2 + 5px); }',
     '.dsb-task[data-mode="crowd"] .dsb-pod--up .dsb-pod__label { top: auto; bottom: calc(var(--dsb-pod) / 2 + 5px); }',
     '.dsb-task[data-mode="crowd"] .dsb-pod__name { font-size: 11px; }',
     '.dsb-task[data-mode="crowd"] .dsb-pod__meta { display: none; }',
     '.dsb-task[data-mode="crowd"] .dsb-pod__crown { height: 12px; font-size: 8.5px; padding: 0 4px; }',
 
-    // 传送带模式（多任务同屏且纵向不够）：只留名字，名字过长省略
     '.dsb-task[data-mode="strip"] .dsb-pod__label { top: calc(var(--dsb-pod) / 2 + 5px); }',
     '.dsb-task[data-mode="strip"] .dsb-pod--up .dsb-pod__label { top: auto; bottom: calc(var(--dsb-pod) / 2 + 5px); }',
     '.dsb-task[data-mode="strip"] .dsb-pod__meta { display: none; }',
@@ -206,25 +304,40 @@ function hiveStyleText() {
     '.dsb-root .dsb-pod__name > span:last-child { max-width: var(--dsb-name-max, 112px); }',
     '.dsb-task[data-mode="strip"] .dsb-pod__crown { height: 12px; font-size: 8.5px; padding: 0 4px; }',
 
-    // ── 待机坞 ──（格子与头像跟着面板密度缩，窄侧栏里不再是一排 30px 大圆）
-    '.dsb-dock { position: relative; z-index: 1; flex: 0 0 auto; margin: 0 calc(12px * var(--dsb-k, 1)) calc(12px * var(--dsb-k, 1)); padding: calc(8px * var(--dsb-k, 1)) calc(10px * var(--dsb-k, 1)) calc(9px * var(--dsb-k, 1)); border-radius: calc(14px * var(--dsb-k, 1));',
-    '  background: var(--dsb-dock); border: 1px solid var(--dsb-hair); backdrop-filter: blur(8px); box-shadow: inset 0 1px 0 var(--dsb-card-hi); }',
-    '.dsb-dock__head { display: flex; align-items: center; gap: 6px; font-size: max(9.5px, calc(10.5px * var(--dsb-k, 1))); font-weight: 650; color: var(--dsb-text-3); letter-spacing: .06em; }',
+    // ── 悬停/聚焦详情浮卡（舞台内自适应象限定位，contain 隔离重排，绝不遮挡点击） ──
+    '.dsb-inspector { position: absolute; z-index: 20; contain: layout style paint; width: 214px; max-width: calc(100% - 16px); padding: 9px 11px; border-radius: 12px;',
+    '  background: var(--dsb-tip-bg); border: 1px solid var(--dsb-tip-border); box-shadow: var(--dsb-tip-shadow);',
+    '  pointer-events: none; font-size: 11px; line-height: 1.45; color: var(--dsb-text-1); }',
+    '.dsb-inspector__head { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; }',
+    '.dsb-inspector__name { font-weight: 700; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }',
+    '.dsb-inspector__badge { margin-left: auto; flex: 0 0 auto; padding: 1px 6px; border-radius: 99px; font-size: 10px; font-weight: 600; background: var(--dsb-card-hi); color: var(--dsb-text-2); }',
+    '.dsb-inspector__badge[data-status="working"] { color: var(--dsb-accent-2); background: rgba(77,107,254,.16); }',
+    '.dsb-inspector__badge[data-status="thinking"] { color: var(--dsb-cyan); background: rgba(98,214,255,.15); }',
+    '.dsb-inspector__badge[data-status="waiting"] { color: var(--dsb-wait); background: rgba(242,184,75,.16); }',
+    '.dsb-inspector__badge[data-status="approval"] { color: var(--dsb-wait); background: rgba(255,184,48,.20); }',
+    '.dsb-inspector__badge[data-status="failed"] { color: var(--dsb-fail); background: rgba(255,107,114,.16); }',
+    '.dsb-inspector__row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 3px; font-size: 10.5px; color: var(--dsb-text-2); font-variant-numeric: tabular-nums; }',
+    '.dsb-inspector__k { color: var(--dsb-text-3); flex: 0 0 auto; }',
+    '.dsb-inspector__v { font-family: var(--dsb-mono); color: var(--dsb-text-1); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }',
+    '.dsb-inspector__v--tok { color: var(--dsb-pill-tok); font-weight: 650; }',
+    '.dsb-inspector__rel { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--dsb-hair); font-size: 10.5px; color: var(--dsb-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+    '.dsb-inspector__hint { margin-top: 5px; font-size: 10px; color: var(--dsb-text-3); display: flex; justify-content: space-between; align-items: center; }',
+
+    // ── 待机坞（去掉昂贵 backdrop-filter，改为轻盈单层呼吸） ──
+    '.dsb-dock { position: relative; z-index: 2; contain: layout style; flex: 0 0 auto; margin: 0 calc(12px * var(--dsb-k, 1)) calc(12px * var(--dsb-k, 1)); padding: calc(8px * var(--dsb-k, 1)) calc(10px * var(--dsb-k, 1)) calc(9px * var(--dsb-k, 1)); border-radius: calc(14px * var(--dsb-k, 1));',
+    '  background: var(--dsb-dock); border: 1px solid var(--dsb-hair); box-shadow: inset 0 1px 0 var(--dsb-card-hi); }',
+    '.dsb-dock__head { display: flex; align-items: center; gap: 6px; min-height: 16px; font-size: max(10px, calc(10.5px * var(--dsb-k, 1))); font-weight: 650; color: var(--dsb-text-3); letter-spacing: .04em; min-width: 0; }',
     '.dsb-dock__head b { font-family: var(--dsb-mono); color: var(--dsb-text-2); }',
+    '.dsb-dock__probe { margin-left: auto; font-family: var(--dsb-mono); font-weight: 500; letter-spacing: 0; color: var(--dsb-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }',
+    '.dsb-dock__probe .dsb-tok-sum { color: var(--dsb-pill-tok); font-weight: 650; }',
     '.dsb-dock__row { margin-top: calc(7px * var(--dsb-k, 1)); display: flex; gap: calc(7px * var(--dsb-k, 1)); flex-wrap: wrap; }',
     '.dsb-dock__item { position: relative; width: calc(30px * var(--dsb-k, 1)); height: calc(30px * var(--dsb-k, 1)); padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center;',
-    '  background: var(--dsb-pod-bg); box-shadow: inset 0 1px 0 rgba(255,255,255,.10), 0 0 0 1px var(--dsb-pod-ring); opacity: .62; cursor: pointer;',
-    '  animation: dsb-float 5.6s ease-in-out infinite; transition: opacity .15s ease, transform .15s ease; }',
-    '.dsb-dock__item:nth-child(2n) { animation-delay: -1.7s; }',
-    '.dsb-dock__item:nth-child(3n) { animation-delay: -3.1s; }',
-    '.dsb-dock__item:hover { opacity: 1; }',
-    // 头像要显式给尺寸：宿主里有 button > svg 之类的全局规则会把只带 width/height 属性的 svg 压成几像素
-    '.dsb-dock__glyph { display: grid; place-items: center; width: calc(20px * var(--dsb-k, 1)); height: calc(20px * var(--dsb-k, 1)); flex: 0 0 auto;',
-    '  animation: dsb-ava-idle 4.2s ease-in-out infinite; }',
+    '  background: var(--dsb-pod-bg); box-shadow: inset 0 1px 0 rgba(255,255,255,.10), 0 0 0 1px var(--dsb-pod-ring); opacity: .78; cursor: pointer;',
+    '  transition: opacity .15s ease, transform .15s ease; }',
+    '.dsb-dock__item--current { opacity: 1; box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 0 0 1.5px var(--dsb-accent-2); }',
+    '.dsb-dock__item:hover, .dsb-dock__item:focus-visible { opacity: 1; transform: translateY(-1.5px) scale(1.06); }',
+    '.dsb-dock__glyph { display: grid; place-items: center; width: calc(20px * var(--dsb-k, 1)); height: calc(20px * var(--dsb-k, 1)); flex: 0 0 auto; }',
     '.dsb-dock__glyph > svg { display: block; width: calc(18px * var(--dsb-k, 1)); height: calc(18px * var(--dsb-k, 1)); flex: 0 0 auto; }',
-    '.dsb-dock__item:nth-child(2n) .dsb-dock__glyph { animation-delay: -1.4s; }',
-    '.dsb-dock__item:nth-child(3n) .dsb-dock__glyph { animation-delay: -2.8s; }',
-    '.dsb-dock__item:nth-child(5n) .dsb-dock__glyph { animation-delay: -3.6s; }',
     '.dsb-dock__letter { font-size: 11px; font-weight: 700; color: var(--dsb-text-2); }',
 
     // ── 空状态 ──
@@ -238,7 +351,7 @@ function hiveStyleText() {
     '.dsb-empty__sub { position: relative; margin-top: 6px; font-size: 11.5px; color: var(--dsb-text-3); }',
 
     // ── 局部提示 / 骨架 / 错误 ──
-    '.dsb-banner { position: relative; z-index: 1; flex: 0 0 auto; display: flex; align-items: center; gap: 6px; margin: 0 calc(12px * var(--dsb-k, 1)) calc(8px * var(--dsb-k, 1)); padding: 6px 10px;',
+    '.dsb-banner { position: relative; z-index: 2; flex: 0 0 auto; display: flex; align-items: center; gap: 6px; margin: 0 calc(12px * var(--dsb-k, 1)) calc(8px * var(--dsb-k, 1)); padding: 6px 10px;',
     '  border-radius: 10px; border: 1px solid rgba(242,184,75,.28); background: rgba(242,184,75,.10); color: var(--dsb-wait); font-size: 11px; }',
     '.dsb-skeleton { position: relative; z-index: 1; flex: 1 1 auto; min-height: 0; padding: 16px; display: flex; flex-direction: column; gap: 12px; }',
     '.dsb-skeleton__row, .dsb-skeleton__dot { background: linear-gradient(100deg, var(--dsb-card) 20%, var(--dsb-card-hi) 45%, var(--dsb-card) 70%);',
@@ -258,18 +371,16 @@ function hiveStyleText() {
     '@keyframes dsb-spin { to { transform: rotate(360deg) } }',
     '@keyframes dsb-breathe { 0%,100% { opacity: 1 } 50% { opacity: .45 } }',
     '@keyframes dsb-ripple { 0% { transform: scale(1); opacity: .55 } 100% { transform: scale(1.34); opacity: 0 } }',
-    '@keyframes dsb-float { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-1.5px) } }',
+    '@keyframes dsb-dock-breathe { 0%,100% { opacity: .66 } 50% { opacity: .88 } }',
     '@keyframes dsb-skeleton-flow { from { background-position: 120% 0 } to { background-position: -120% 0 } }',
     '@keyframes dsb-eye-blink { 0%,90%,100% { transform: scaleY(1) } 95% { transform: scaleY(.08) } }',
-    '.dsb-root .dsb-eye-blink { transform-box: fill-box; transform-origin: center; animation: dsb-eye-blink 4.6s ease-in-out infinite; }',
-    // 头像动效：干活=点头、思考=歪头晃、等待=呼吸、失败=偶尔抖一下、待命=慢呼吸
-    '@keyframes dsb-ava-work { 0%,100% { transform: translateY(0) rotate(0deg) } 30% { transform: translateY(-1.6px) rotate(-2.5deg) } 65% { transform: translateY(-.6px) rotate(2deg) } }',
-    '@keyframes dsb-ava-think { 0%,100% { transform: rotate(-5deg) translateY(0) } 50% { transform: rotate(5deg) translateY(-1px) } }',
-    '@keyframes dsb-ava-breathe { 0%,100% { transform: scale(1) } 50% { transform: scale(1.07) } }',
+    '.dsb-root .dsb-pod:hover .dsb-eye-blink, .dsb-root .dsb-pod:focus-visible .dsb-eye-blink { transform-box: fill-box; transform-origin: center; animation: dsb-eye-blink 2.2s ease-in-out infinite; }',
+    '@keyframes dsb-ava-work { 0%,100% { transform: translateY(0) rotate(0deg) } 30% { transform: translateY(-1.5px) rotate(-2.2deg) } 65% { transform: translateY(-.5px) rotate(1.8deg) } }',
+    '@keyframes dsb-ava-think { 0%,100% { transform: rotate(-4.5deg) translateY(0) } 50% { transform: rotate(4.5deg) translateY(-1px) } }',
+    '@keyframes dsb-ava-breathe { 0%,100% { transform: scale(1) } 50% { transform: scale(1.06) } }',
     '@keyframes dsb-ava-shake { 0%,84%,100% { transform: translateX(0) } 88% { transform: translateX(-2px) } 92% { transform: translateX(2px) } 96% { transform: translateX(-1px) } }',
-    '@keyframes dsb-ava-idle { 0%,100% { transform: scale(1) } 50% { transform: scale(1.08) } }',
+    '@keyframes dsb-ava-idle { 0%,100% { transform: scale(1) } 50% { transform: scale(1.05) } }',
 
-    // 动效开关与系统 reduced-motion：CSS 动画全部停掉（SMIL 由组件按 motion 开关决定是否渲染）
     '.dsb-motion-off .dsb-pod__ring .dsb-arc, .dsb-motion-off .dsb-pod__pulse, .dsb-motion-off .dsb-hud__live,',
     '.dsb-motion-off .dsb-dock__item, .dsb-motion-off .dsb-empty__orbit, .dsb-motion-off .dsb-skeleton__row,',
     '.dsb-motion-off .dsb-skeleton__dot, .dsb-motion-off .dsb-eye-blink,',
@@ -288,10 +399,8 @@ function createBoardView(React) {
   const h = React.createElement
   const Fragment = React.Fragment
   const { useState, useLayoutEffect, useMemo, useRef, useEffect } = React
+  const memo = typeof React.memo === 'function' ? React.memo : (comp) => comp
 
-  // Unique per mounted component. React 18's useId is stable across renders and unique
-  // per instance; an older host falls back to a per-mount counter, which still keeps two
-  // simultaneous boards from sharing SVG ids.
   let fallbackInstance = 0
   function useInstanceId() {
     if (typeof React.useId === 'function') return React.useId().replace(/[^a-zA-Z0-9]/g, '')
@@ -334,7 +443,6 @@ function createBoardView(React) {
   }
 
   // ── 布局：主控居中，其余绕椭圆星轨 ──
-  // 环上角度：先给等角基准，再按椭圆弧长均匀重排（高瘦椭圆上等角会让上下挤、两侧空）
   function anglesFor(n) {
     if (n <= 0) return []
     if (n === 1) return [0]
@@ -383,31 +491,61 @@ function createBoardView(React) {
     return min
   }
 
-  // 名字块宽度估算（按 12px 字号算，d = 舞台密度：窄面板里字号一起缩）
-  function estimateLabelWidth(node, d) {
+  function telemetryTextOf(node, telemetryByBot, telemetryLoaded) {
+    if (!node || node.isUser) return null
+    const modelText = String(node.modelShort || node.model || '').trim()
+    const stat = telemetryByBot && telemetryByBot[node.id]
+    let tokText = ''
+    if (stat && typeof stat.tokens === 'number' && stat.tokens > 0) {
+      tokText = formatTokensShort(stat.tokens)
+    } else if ((stat && stat.tokens === 0) || telemetryLoaded) {
+      tokText = '0'
+    }
+    if (!modelText && !tokText) return null
+    return { modelText, tokText }
+  }
+
+  // 名字块宽度估算（开启遥测时一并计入胶囊宽度，保证碰撞避让不压字）
+  function estimateLabelWidth(node, d, showTelemetry, telemetryByBot) {
     const k = d == null ? 1 : d
     const name = String(node.name || '')
     let w = 0
     for (const ch of name) w += ch.charCodeAt(0) > 0x2e7f ? 12 : 6.7
     if (node.coord) w += 33
-    return Math.min(node.coord ? 156 : 112, Math.max(26, w)) * k
+    let base = Math.min(node.coord ? 156 : 112, Math.max(26, w))
+    if (showTelemetry && !node.isUser) {
+      const tel = telemetryTextOf(node, telemetryByBot)
+      if (tel) {
+        let tw = 16
+        if (tel.modelText) tw += Math.min(18, tel.modelText.length) * 6.1
+        if (tel.tokText) tw += tel.tokText.length * 6.2 + (tel.modelText ? 9 : 0)
+        base = Math.max(base, Math.min(node.coord ? 160 : 138, Math.max(58, tw)))
+      }
+    }
+    return base * k
   }
 
-  // 标签避让：名字块不能压到别的舱体、别的名字块或舞台边界。
-  // 候选顺序 = 先原位、再向外侧平移、最后翻到舱体另一侧；取冲突最少的一个。
-  // lockUp = 传送带两排布局：顶排标签必须在上、底排必须在下，中间留给光束走廊。
-  function resolveLabels(pos, nodes, W, H, labelH, gap, center, lockUp, d) {
+  function resolveLabels(pos, nodes, W, H, labelH, gap, center, lockUp, d, opts) {
+    const showTelemetry = !!(opts && opts.showTelemetry)
+    const telemetryByBot = opts && opts.telemetryByBot
     const items = []
     for (const node of nodes) {
       const p = pos[node.id]
       if (!p) continue
-      items.push({ id: node.id, node, p, hw: Math.min(estimateLabelWidth(node, d), p.labelMax || 999) / 2 })
+      const hasTel = showTelemetry && !node.isUser && !!telemetryTextOf(node, telemetryByBot)
+      items.push({
+        id: node.id,
+        node,
+        p,
+        lh: labelH + (hasTel ? TELEMETRY_PILL_H : 0),
+        hw: Math.min(estimateLabelWidth(node, d, showTelemetry, telemetryByBot), p.labelMax || 999) / 2,
+      })
     }
     const circles = items.map((it) => ({ id: it.id, x: it.p.x, y: it.p.y, r: it.p.pod / 2 }))
     const rectOf = (it, up, shift) => {
       const cx = it.p.x + shift
-      const y0 = up ? it.p.y - it.p.pod / 2 - gap - labelH : it.p.y + it.p.pod / 2 + gap
-      return { x0: cx - it.hw, x1: cx + it.hw, y0, y1: y0 + labelH }
+      const y0 = up ? it.p.y - it.p.pod / 2 - gap - it.lh : it.p.y + it.p.pod / 2 + gap
+      return { x0: cx - it.hw, x1: cx + it.hw, y0, y1: y0 + it.lh }
     }
     const countHits = (rect, selfId, placed) => {
       let hits = 0
@@ -436,7 +574,6 @@ function createBoardView(React) {
       let best = null
       for (const up of ups) {
         for (const shift of shifts) {
-          // 平移后若越出舞台左右边界，就地夹回边界内（只改标签位置，不改舱体）
           const lo = 4 + it.hw
           const hi = W - 4 - it.hw
           const cx = hi > lo ? Math.min(hi, Math.max(lo, it.p.x + shift)) : it.p.x
@@ -456,9 +593,9 @@ function createBoardView(React) {
     return total
   }
 
-  function layoutHiveRaw(nodes, W, availH, modeKey, viewH, scale, dense, fill, cap, density, noLabels) {
+  function layoutHiveRaw(nodes, W, availH, modeKey, viewH, scale, dense, fill, cap, density, noLabels, opts) {
+    const showTelemetry = !!(opts && opts.showTelemetry)
     const base0 = HIVE_MODES[modeKey] || HIVE_MODES.duo
-    // 舞台密度：窄面板里舱体 / 名字块 / 留白一起等比收紧（侧栏拖窄时自动变小）
     const d = density == null ? 1 : density
     const base = d === 1 ? base0 : {
       ...base0,
@@ -472,20 +609,16 @@ function createBoardView(React) {
     const M = scale === 1
       ? base
       : { ...base, pod: Math.round(base.pod * scale), coord: Math.round(base.coord * scale) }
-    // 光束优先于图标：先给线留够长度（不低于 BEAM_FLOOR），舱体放不下就由 layoutHive 缩舱体让位
     const beam = Math.max(BEAM_FLOOR, Math.round(base0.beam * d))
-    const seg = Math.round(beam * 0.6)   // 纵向绕行时至少露出这么一截光束
-    // 紧凑标签：只留名字（11px），不给状态文字留位；环太挤时自动切换
-    // 名字块字号不跟密度缩（12px 已经是可读下限，再小会截断），只缩舱体与留白
+    const seg = Math.round(beam * 0.6)
     const compact = dense || modeKey === 'crowd'
-    const nameH = compact ? 18 : base0.name
-    // noLabels：卫星名字块整个收起来（悬停仍可看），纵向不再给它留位——省下的空间全给光束
+    const telExtra = showTelemetry ? TELEMETRY_PILL_H : 0
+    const nameH = (compact ? 18 : base0.name) + telExtra
     const satLabelH = noLabels ? 0 : nameH
     const coord = nodes.find((n) => n.coord) || nodes[0]
     const others = nodes.filter((n) => n !== coord)
     const n = others.length
     const rx = Math.max(M.coord / 2 + M.pod / 2 + beam, W / 2 - M.pod / 2 - M.padX)
-    // 纵向净空：按「标签框 / 舱体框是否真的相交」判断，而不是按 sin 一刀切
     let ryNeed = 0
     for (const deg of anglesFor(n)) {
       const rad = (deg * Math.PI) / 180
@@ -493,25 +626,24 @@ function createBoardView(React) {
       const dx = Math.abs(Math.cos(rad)) * rx
       let need = 0
       if (s < -0.3) {
-        // 名字在舱体上方：只需让开主控本体与一段可见光束
         need = !noLabels && dx < M.coord / 2 + M.pod / 2 + Math.round(seg * 0.5) ? M.coord / 2 + M.pod / 2 + 8 * d + seg : 0
       } else if (s > 0.02) {
-        // 下方：主控自己的名字块永远要留出（主控不收名字），卫星名字收起时只让开主控字块
         if (dx - M.pod / 2 < Math.round(beam * 0.8)) need = M.coord / 2 + nameH + 8 * d + M.pod / 2 + (noLabels ? 6 : seg)
         else if (dx < Math.round(beam * 1.5)) need = M.coord / 2 + nameH + 8 * d - M.pod / 2
       }
       if (need > 0) ryNeed = Math.max(ryNeed, need / Math.max(Math.abs(s), 0.2))
     }
-    // 椭圆高度：先按周长需求拉高；标签还挤就吃满纵向预算（fill），再不行由 layoutHive 缩小舱体
-    const needLen = n * (M.pod + 14 * d)
+    const needLen = n * (M.pod + (showTelemetry ? 22 : 14) * d)
     const ryCap2 = needLen > 0 ? Math.sqrt(Math.max(0, 2 * Math.pow(needLen / (2 * Math.PI), 2) - rx * rx)) : 0
+    const padTExtra = showTelemetry ? 6 : 0
+    const padBExtra = showTelemetry ? 8 : 0
     const ryFloor = 56 * d
-    const ryCap = Math.max(ryFloor, availH / 2 - M.pod / 2 - satLabelH - 8 * d - (M.padT + M.padB) / 2 - 1)
+    const ryCap = Math.max(ryFloor, availH / 2 - M.pod / 2 - satLabelH - 8 * d - (M.padT + M.padB + padTExtra + padBExtra) / 2 - 2)
     const ry = fill
       ? Math.max(ryNeed, ryCap, ryFloor)
       : Math.max(ryNeed, Math.min(ryCap, Math.max(rx * 0.84, ryCap2)), ryFloor)
     const angles = evenAngles(rx, ry, n)
-    let top = M.coord / 2 + 20 * d   // 顶部留一条绕行弧线的通道
+    let top = M.coord / 2 + 20 * d
     let bottom = M.coord / 2 + nameH + 8 * d
     for (const deg of angles) {
       const s = Math.sin((deg * Math.PI) / 180)
@@ -519,8 +651,8 @@ function createBoardView(React) {
       top = Math.max(top, -s * ry + M.pod / 2 + (up ? satLabelH + 8 * d : 0) + 2)
       bottom = Math.max(bottom, s * ry + M.pod / 2 + (up ? 0 : satLabelH + 8 * d))
     }
-    let cy = M.padT + top
-    const height = Math.round(cy + bottom + M.padB)
+    let cy = M.padT + padTExtra + top
+    const height = Math.round(cy + bottom + M.padB + padBExtra)
     if (viewH && height < viewH) cy += (viewH - height) / 2
     const pos = {}
     pos[coord.id] = { x: W / 2, y: cy, pod: M.coord, isCenter: true, angle: null, labelUp: false }
@@ -536,7 +668,6 @@ function createBoardView(React) {
         labelMax: cap || 0,
       }
     })
-    // 整簇水平居中（单侧节点时避免半边空）
     let minX = Infinity
     let maxX = -Infinity
     for (const id of Object.keys(pos)) {
@@ -548,32 +679,30 @@ function createBoardView(React) {
     const center = { x: W / 2 + shift, y: cy }
     const labelHits = noLabels
       ? 0
-      : resolveLabels(pos, nodes, W, Math.max(height, viewH || 0), compact ? 16 : 28, compact ? 5 : 7, center, false, 1)
+      : resolveLabels(pos, nodes, W, Math.max(height, viewH || 0), compact ? 16 : 28, compact ? 5 : 7, center, false, 1, opts)
     return {
       pos, center, rx, ry, height, angles, mode: M, coordId: coord.id, ringCount: n,
-      strip: false, hideMeta: compact, labelHits, density: d, hideLabels: !!noLabels,
+      strip: false, hideMeta: compact, labelHits, density: d, hideLabels: !!noLabels, showTelemetry,
     }
   }
 
-  // 依次尝试：纵向富余就先放大一档 → 原尺寸 → 紧凑标签（去掉状态文字）→ 椭圆吃满纵向 → 缩小舱体 → 名字截断
-  function layoutHive(nodes, W, availH, modeKey, viewH, density) {
+  function layoutHive(nodes, W, availH, modeKey, viewH, density, opts) {
     const d = density == null ? 1 : density
-    // 宽度预算：放大后的簇宽不能超过舞台宽度——窄面板里纵向再富余也不许把舱体撑回原尺寸
+    const showTelemetry = !!(opts && opts.showTelemetry)
     const growCap = (W - 8) / (naturalWidthOf(modeKey) * d)
     let scale = 1
     let dense = false
     let fill = false
     let cap = 0
-    let L = layoutHiveRaw(nodes, W, availH, modeKey, viewH, 1, false, false, 0, d)
-    // 单任务铺满一屏时星团容易缩在中间：纵向明显富余就把舱体放大一档（最多 1.35 倍）
-    const outOfBounds = (L) => Object.keys(L.pos).some((id) => {
-      const p = L.pos[id]
+    let L = layoutHiveRaw(nodes, W, availH, modeKey, viewH, 1, false, false, 0, d, false, opts)
+    const outOfBounds = (layout) => Object.keys(layout.pos).some((id) => {
+      const p = layout.pos[id]
       return p.x - p.pod / 2 < -0.5 || p.x + p.pod / 2 > W + 0.5
     })
     if (availH && L.ringCount >= 1 && L.height < availH * 0.6) {
       const grow = Math.min(1.35, (availH * 0.6) / L.height, growCap)
       if (grow > 1.06) {
-        const G = layoutHiveRaw(nodes, W, availH, modeKey, viewH, grow, false, false, 0, d)
+        const G = layoutHiveRaw(nodes, W, availH, modeKey, viewH, grow, false, false, 0, d, false, opts)
         if (!outOfBounds(G) && G.labelHits === 0 && (G.ringCount < 2 || minSpacing(G.rx, G.ry, G.angles) >= G.mode.pod + 8)) {
           scale = grow
           L = G
@@ -584,36 +713,37 @@ function createBoardView(React) {
       const have = L.ringCount >= 2 ? minSpacing(L.rx, L.ry, L.angles) : Infinity
       const need = L.mode.pod + 8
       if (have < need || outOfBounds(L)) {
-        // 环上放不下：按「实际弦长 / 需要的弦长」缩小舱体，单次最多缩 25%；横向出界则每次缩 6%
         if (scale <= 0.42) break
         const k = have < need ? Math.max(0.75, Math.min(0.98, have / need)) : 0.94
         scale = Math.max(0.42, scale * k)
-        L = layoutHiveRaw(nodes, W, availH, modeKey, viewH, scale, dense, fill, cap, d)
+        L = layoutHiveRaw(nodes, W, availH, modeKey, viewH, scale, dense, fill, cap, d, false, opts)
         continue
       }
       if (L.labelHits > 0) {
         if (!dense) dense = true
         else if (!fill) fill = true
         else if (scale > 0.42) scale = Math.max(0.42, scale * 0.88)
-        else cap = Math.max(Math.round(40 * d), Math.round(have - 4))   // 实在放不下就把名字截断
-        L = layoutHiveRaw(nodes, W, availH, modeKey, viewH, scale, dense, fill, cap, d)
+        else cap = Math.max(Math.round((showTelemetry ? 58 : 40) * d), Math.round(have - 4))
+        L = layoutHiveRaw(nodes, W, availH, modeKey, viewH, scale, dense, fill, cap, d, false, opts)
         continue
       }
       break
     }
-    // 收尾：名字块只能截成「DS…」这种残桩，或者循环跑完还在冲突——干脆把卫星名字整个收起来
-    // （悬停仍可看），省下的横向 / 纵向空间全部让给光束，环能撑得更大，舱体也不用再为躲字而缩。
     const haveNow = L.ringCount >= 2 ? minSpacing(L.rx, L.ry, L.angles) : Infinity
-    const tight = L.labelHits > 0 ? Math.max(26, Math.round(haveNow - 4)) : (cap || 999)
-    if (L.labelHits > 0) L = layoutHiveRaw(nodes, W, availH, modeKey, viewH, scale, true, true, tight, d)
-    if (L.labelHits > 0 || tight < LABEL_MIN_READABLE) {
-      L = layoutHiveRaw(nodes, W, availH, modeKey, viewH, scale, true, true, 0, d, true)
+    const tight = L.labelHits > 0 ? Math.max(showTelemetry ? 52 : 26, Math.round(haveNow - 4)) : (cap || 999)
+    if (L.labelHits > 0) L = layoutHiveRaw(nodes, W, availH, modeKey, viewH, scale, true, true, tight, d, false, opts)
+    if (!showTelemetry && (L.labelHits > 0 || tight < LABEL_MIN_READABLE)) {
+      L = layoutHiveRaw(nodes, W, availH, modeKey, viewH, scale, true, true, 0, d, true, opts)
+    } else if (showTelemetry && L.labelHits > 0) {
+      // 用户主动开启模型/Token 遥测时尽量保留胶囊；实在放不下再按截断宽兜底
+      L = layoutHiveRaw(nodes, W, availH, modeKey, viewH, Math.max(0.42, scale * 0.9), true, true, Math.max(58, tight), d, false, opts)
     }
     return L
   }
 
   // ── 紧凑「传送带」布局：主控在左，其余在右侧一到两排 ──
-  function layoutStrip(nodes, W, viewH, modeKey, density) {
+  function layoutStrip(nodes, W, viewH, modeKey, density, opts) {
+    const showTelemetry = !!(opts && opts.showTelemetry)
     const d = density == null ? 1 : density
     const base0 = HIVE_MODES[modeKey] || HIVE_MODES.duo
     const M = d === 1 ? base0 : { ...base0, pod: Math.round(base0.pod * d), coord: Math.round(base0.coord * d) }
@@ -622,14 +752,12 @@ function createBoardView(React) {
     const n = others.length
     let rows = n >= 2 ? 2 : 1
     const padX = Math.round(16 * d)
-    const labelH = 18
+    const labelH = 18 + (showTelemetry ? TELEMETRY_PILL_H : 0)
     const labelBlock = 6 + labelH
-    // 光束优先：主控与卫星之间的走廊、以及两排之间的走廊都按 beam 给，舱体放不下就缩舱体
     const beamX = Math.max(BEAM_FLOOR, Math.round(base0.beam * 0.8 * d))
-    const corridor = Math.max(26, Math.round(base0.beam * 0.6 * d))   // 两排之间的光束走廊高度
+    const corridor = Math.max(26, Math.round(base0.beam * 0.6 * d))
     const coordSize = M.coord
     const xa = padX + coordSize / 2
-    // 横向放不下（舱体会互相压）才拆成三排，三排没有光束走廊
     const rawPod = (r) => {
       const per = Math.ceil(n / r)
       if (per <= 1) return M.pod
@@ -647,7 +775,6 @@ function createBoardView(React) {
     const x0 = xa + coordSize / 2 + beamX + pod / 2
     const xb = W - 22 * d - pod / 2
     const rowH = pod + labelBlock
-    // 纵向：两排时顶排标签在上、底排标签在下，中间留一条光束走廊；单排/三排标签都在下方
     const rowY = []
     let height
     if (rows === 2) {
@@ -655,7 +782,7 @@ function createBoardView(React) {
       rowY.push(y0, y0 + pod + corridor)
       height = Math.round(rowY[1] + pod / 2 + labelBlock + 10)
     } else if (rows === 1) {
-      const y = 22 + pod / 2          // 上方留出绕行弧线的余量
+      const y = 22 + pod / 2
       rowY.push(y)
       height = Math.round(y + pod / 2 + labelBlock + 10)
     } else {
@@ -665,16 +792,14 @@ function createBoardView(React) {
     }
     const cy = rows === 2 ? (rowY[0] + rowY[1]) / 2 : rowY[Math.floor(rows / 2)]
     const shiftY = viewH && viewH > height ? (viewH - height) / 2 : 0
-    // 名字宽度上限跟着舱体间距走，长名字用省略号收尾，避免相邻标签互相压
     const spacing = perRow > 1 ? (xb - x0) / (perRow - 1) : xb - x0
-    const labelMax = Math.max(38, Math.min(74, Math.floor(spacing + 4)))
+    const labelMax = Math.max(showTelemetry ? 64 : 38, Math.min(showTelemetry ? 116 : 74, Math.floor(spacing + 4)))
     const pos = {}
     pos[coord.id] = { x: xa, y: cy + shiftY, pod: coordSize, isCenter: true, angle: null, labelUp: false }
     others.forEach((node, i) => {
       const row = Math.floor(i / perRow)
       const col = i % perRow
       const cnt = Math.min(perRow, n - perRow * row)
-      // 单排只放一个舱体时（两个组员），错开一点，别叠成一条竖线
       const t = cnt === 1 ? (rows === 2 ? (row === 0 ? 0.38 : 0.62) : 0.5) : col / (cnt - 1)
       pos[node.id] = {
         x: x0 + (xb - x0) * t,
@@ -687,10 +812,10 @@ function createBoardView(React) {
       }
     })
     const center = { x: xa, y: cy + shiftY }
-    resolveLabels(pos, nodes, W, Math.max(height, viewH || 0), 16, 5, center, rows === 2, 1)
+    resolveLabels(pos, nodes, W, Math.max(height, viewH || 0), 16, 5, center, rows === 2, 1, opts)
     return {
       pos, center, rx: 0, ry: 0, height, mode: M, coordId: coord.id, ringCount: n,
-      strip: true, hideMeta: false, labelHits: 0, density: d,
+      strip: true, hideMeta: false, labelHits: 0, density: d, showTelemetry,
       corridor: rows === 2 ? cy + shiftY : null,
     }
   }
@@ -746,10 +871,8 @@ function createBoardView(React) {
         const isA = pod.id === skipA
         const isB = pod.id === skipB
         if (isA || isB) {
-          // 起点 / 终点的舱体圆必须跳过（线就是从它们边缘出发的）；
-          // 但两端自己的名字块要避开——终点整条路径都不许压字，起点只放行开头一小段。
           if (!pod.rect) continue
-          if (isB || t > 0.25) {
+          if (isB || t > 0.06) {
             const rc = pod.rect
             if (x > rc.x0 && x < rc.x1 && y > rc.y0 && y < rc.y1) return true
           }
@@ -779,7 +902,6 @@ function createBoardView(React) {
     const ny = ux
     const cands = []
     if (L.strip && L.corridor != null) {
-      // 传送带：从舱体边缘进出，中间贴着两排之间的走廊走，像一条总线
       const cy = L.corridor
       const s2 = a.isCenter
         ? { x: a.x + (b.x >= a.x ? 1 : -1) * (ra + 8), y: a.y }
@@ -794,15 +916,16 @@ function createBoardView(React) {
     }
     if (a.isCenter || b.isCenter) {
       if (L.strip) {
-        // 传送带（无走廊时）：优先走两排之间的空档，绕开近处舱体与名字
         const toMid = mid.y - L.center.y > 0 ? -1 : 1
         for (const k of [0.14, 0.28, 0.42, 0.6]) {
           cands.push({ x: mid.x, y: mid.y + toMid * chord * k })
           cands.push({ x: mid.x, y: mid.y - toMid * chord * k })
         }
       } else {
-        cands.push({ x: mid.x + nx * chord * 0.1, y: mid.y + ny * chord * 0.1 })
-        cands.push({ x: mid.x - nx * chord * 0.1, y: mid.y - ny * chord * 0.1 })
+        for (const k of [0.08, 0.16, 0.26, 0.38, 0.52]) {
+          cands.push({ x: mid.x + nx * chord * k, y: mid.y + ny * chord * k })
+          cands.push({ x: mid.x - nx * chord * k, y: mid.y - ny * chord * k })
+        }
       }
     } else {
       let ox = mid.x - L.center.x
@@ -811,8 +934,7 @@ function createBoardView(React) {
       if (ol < 10) { ox = nx; oy = ny; ol = 1 }
       ox /= ol
       oy /= ol
-      // 先小弧度，撞到舱体/名字再加大（对径两点的连线必须绕开主控；超宽弦需要的弧度很小）
-      for (let k = 0.06; k <= 0.96; k += 0.03) {
+      for (let k = 0.08; k <= 0.96; k += 0.06) {
         cands.push({ x: mid.x + ox * chord * k, y: mid.y + oy * chord * k })
         cands.push({ x: mid.x - ox * chord * k, y: mid.y - oy * chord * k })
         cands.push({ x: mid.x + nx * chord * k, y: mid.y + ny * chord * k })
@@ -820,7 +942,24 @@ function createBoardView(React) {
       }
     }
     let picked = null
-    // 箭头落在目标名字上时，改从侧面切入（±60° / ±92°），避免箭头压字
+    const sourcePod = pods.find((p) => p.id === a.id)
+    const starts = [s]
+    if (sourcePod && sourcePod.rect) {
+      const rc = sourcePod.rect
+      const crossesSource = (s.x > rc.x0 && s.x < rc.x1 && s.y > rc.y0 && s.y < rc.y1)
+        || (dy > 0 && !a.labelUp && Math.abs(dx) < (rc.x1 - rc.x0) * 0.75)
+      if (crossesSource) {
+        const baseA = Math.atan2(s.y - a.y, s.x - a.x)
+        for (const da of [0.95, -0.95, 1.45, -1.45]) {
+          starts.push({ x: a.x + Math.cos(baseA + da) * (ra + 8), y: a.y + Math.sin(baseA + da) * (ra + 8) })
+        }
+        const midRcY = (rc.y0 + rc.y1) / 2
+        cands.push({ x: rc.x1 + 18, y: midRcY })
+        cands.push({ x: rc.x0 - 18, y: midRcY })
+        cands.push({ x: rc.x1 + 28, y: rc.y1 + 12 })
+        cands.push({ x: rc.x0 - 28, y: rc.y1 + 12 })
+      }
+    }
     const target = pods.find((p) => p.id === b.id)
     const ends = [e]
     if (target && target.rect && e.x > target.rect.x0 && e.x < target.rect.x1 && e.y > target.rect.y0 && e.y < target.rect.y1) {
@@ -834,9 +973,12 @@ function createBoardView(React) {
         if (!collides(cand, pods, a.id, b.id, W, H)) { picked = cand; break }
         continue
       }
-      for (const end of ends) {
-        const p = curve(s, cand, end)
-        if (!collides(p, pods, a.id, b.id, W, H)) { picked = p; break }
+      for (const st of starts) {
+        for (const end of ends) {
+          const p = curve(st, cand, end)
+          if (!collides(p, pods, a.id, b.id, W, H)) { picked = p; break }
+        }
+        if (picked) break
       }
       if (picked) break
     }
@@ -857,7 +999,13 @@ function createBoardView(React) {
   function HudIcon({ name, size = 16 }) {
     const common = strokeProps()
     let body = null
-    if (name === 'sun') {
+    if (name === 'telemetry') {
+      // 芯片/遥测图标：直观表达 AI 模型与 Token 消耗开关
+      body = h(Fragment, null,
+        h('rect', { x: 6, y: 6, width: 12, height: 12, rx: 2.5, ...common }),
+        h('rect', { x: 9.5, y: 9.5, width: 5, height: 5, rx: 1, ...common }),
+        h('path', { d: 'M9 2.5v3.5M15 2.5v3.5M9 18v3.5M15 18v3.5M2.5 9h3.5M2.5 15h3.5M18 9h3.5M18 15h3.5', ...common }))
+    } else if (name === 'sun') {
       body = h(Fragment, null,
         h('circle', { cx: 12, cy: 12, r: 4, ...common }),
         h('path', { d: 'M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4', ...common }))
@@ -899,61 +1047,68 @@ function createBoardView(React) {
     h('path', { d: 'M4.6 20c1.2-3.6 4-5.4 7.4-5.4s6.2 1.8 7.4 5.4' }))
   }
 
-  // ── 元素：光束（彗尾三层 + 头点）与舱体 ──
-  function beamElements(edge, p, id, motion, filterId) {
-    const isWait = edge.kind === 'wait'
-    const dur = isWait ? 3.4 : 2.1
-    const color = isWait ? 'var(--dsb-wait)' : 'var(--dsb-cyan)'
-    const gradId = 'dsb-bg-' + id
-    const out = []
-    out.push(h('defs', { key: 'defs' },
-      h('linearGradient', {
-        id: gradId, gradientUnits: 'userSpaceOnUse',
-        x1: p.sx.toFixed(1), y1: p.sy.toFixed(1), x2: p.ex.toFixed(1), y2: p.ey.toFixed(1),
-      },
-      isWait
-        ? [
-          h('stop', { key: 0, offset: 0, stopColor: '#f2b84b', stopOpacity: 0.16 }),
-          h('stop', { key: 1, offset: 1, stopColor: '#f2b84b', stopOpacity: 0.7 }),
-        ]
-        : [
-          h('stop', { key: 0, offset: 0, stopColor: '#4d6bfe', stopOpacity: 0.3 }),
-          h('stop', { key: 1, offset: 1, stopColor: '#62d6ff', stopOpacity: 0.95 }),
-        ])))
-    out.push(h('path', {
-      key: 'base', d: p.d, fill: 'none', stroke: 'url(#' + gradId + ')',
-      strokeWidth: isWait ? 2 : 2.6, strokeLinecap: 'round',
-      strokeDasharray: isWait ? '2 6' : undefined,
-      filter: 'url(#' + filterId + ')',
-    }))
-    if (motion) {
-      for (const layer of [[42, 2.2, 0.26], [24, 3.2, 0.48], [10, 4.2, 0.85]]) {
-        const dash = layer[0]
-        out.push(h('path', {
-          key: 'c' + dash, d: p.d, fill: 'none', stroke: color, strokeWidth: layer[1],
-          strokeLinecap: 'round', opacity: layer[2],
-          strokeDasharray: dash + ' 9999', strokeDashoffset: dash,
-        },
-        h('animate', {
-          attributeName: 'stroke-dashoffset', from: dash, to: (dash - p.len).toFixed(1),
-          dur: dur + 's', repeatCount: 'indefinite',
-        })))
+  // ── WebGL / Canvas2D 舞台层（单共享 WebGL 上下文，0 SVG blur 开销） ──
+  const hasStageCanvas = () => typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof getStageEngine === 'function'
+
+  const HiveGlStage = memo(function HiveGlStage({ scene }) {
+    const canvasRef = useRef(null)
+    const handleRef = useRef(null)
+    useEffect(() => {
+      const el = canvasRef.current
+      if (!el || !hasStageCanvas()) return undefined
+      const handle = getStageEngine().register(el)
+      handleRef.current = handle
+      if (scene) handle.update(scene)
+      return () => {
+        handle.destroy()
+        handleRef.current = null
       }
-      out.push(h('circle', {
-        key: 'head', r: isWait ? 3 : 3.6, fill: isWait ? '#ffe2a6' : '#e8fbff',
-        filter: 'url(#' + filterId + ')',
-      },
-      h('animateMotion', {
-        dur: dur + 's', repeatCount: 'indefinite', path: p.d,
-        calcMode: 'linear', keyPoints: '0;1', keyTimes: '0;1',
-      })))
-    }
-    out.push(h('path', {
-      key: 'arrow', d: 'M-5 -4 L1 0 L-5 4', fill: 'none', stroke: color, strokeWidth: 2,
-      strokeLinecap: 'round', strokeLinejoin: 'round',
-      transform: 'translate(' + p.ex.toFixed(1) + ' ' + p.ey.toFixed(1) + ') rotate(' + p.angle.toFixed(1) + ')',
-    }))
-    return out
+    }, [])
+    useEffect(() => {
+      if (handleRef.current && scene) handleRef.current.update(scene)
+    }, [scene])
+    return h('canvas', {
+      ref: canvasRef,
+      className: 'dsb-gl-canvas',
+      'data-dsbot-board-gl': '1',
+      'aria-hidden': 'true',
+    })
+  })
+
+  // SVG 兜底光束（仅在无 Canvas 的 Node 回归或极端受限宿主里使用；不用 feGaussianBlur）
+  function svgFallbackBeams(routes, L, W, H, modeKey, uid, motion) {
+    const orbit = !L.strip && (L.ringCount > 2 || (modeKey === 'solo' && L.ringCount > 0))
+      ? h('ellipse', { key: 'orbit', className: 'dsb-orbit', cx: L.center.x.toFixed(1), cy: L.center.y.toFixed(1), rx: L.rx.toFixed(1), ry: L.ry.toFixed(1) })
+      : null
+    const beams = routes.map((item, i) => {
+      const isWait = item.kind === 'wait'
+      const p = item.route
+      const color = isWait ? 'var(--dsb-wait)' : 'var(--dsb-cyan)'
+      const dur = isWait ? 3.2 : 2.0
+      return h(Fragment, { key: item.from + '>' + item.to + ':' + item.kind + ':' + i },
+        h('path', {
+          className: 'dsb-beam',
+          d: p.d, fill: 'none', stroke: color, strokeWidth: isWait ? 5.5 : 6.5,
+          strokeLinecap: 'round', opacity: 0.22,
+          strokeDasharray: isWait ? '4 6' : undefined,
+        }),
+        h('path', {
+          d: p.d, fill: 'none', stroke: color, strokeWidth: isWait ? 2 : 2.5,
+          strokeLinecap: 'round', opacity: 0.9,
+          strokeDasharray: isWait ? '4 6' : undefined,
+        }),
+        motion ? h('circle', { r: isWait ? 2.8 : 3.4, fill: isWait ? '#ffe2a6' : '#e8fbff' },
+          h('animateMotion', { dur: dur + 's', repeatCount: 'indefinite', path: p.d, calcMode: 'linear', keyPoints: '0;1', keyTimes: '0;1' })) : null,
+        h('path', {
+          d: 'M-5 -4 L1 0 L-5 4', fill: 'none', stroke: color, strokeWidth: 2,
+          strokeLinecap: 'round', strokeLinejoin: 'round',
+          transform: 'translate(' + p.ex.toFixed(1) + ' ' + p.ey.toFixed(1) + ') rotate(' + p.angle.toFixed(1) + ')',
+        }))
+    })
+    return h('svg', {
+      key: 'beams', className: 'dsb-beams', viewBox: '0 0 ' + W + ' ' + H,
+      'aria-hidden': 'true', focusable: 'false',
+    }, orbit, beams)
   }
 
   // 头像图片：加载失败时回退到形状/字母，避免宿主里出现破图占位
@@ -964,21 +1119,37 @@ function createBoardView(React) {
     return h('img', { src, alt: alt || '', style, onError: () => { setBad(true) } })
   }
 
-  function podElement(node, p, modeKey, ctx) {
-    const status = node.isUser ? 'user' : (node.failed ? 'failed' : (node.activeStatus || 'working'))
-    const statusText = HIVE_STATUS_TEXT[status] || '工作中'
+  function matchesSessionId(currentSessionId, ...ids) {
+    if (!currentSessionId) return false
+    const cur = String(currentSessionId)
+    const curShort = cur.replace(/^session-/, '')
+    for (const raw of ids) {
+      if (!raw) continue
+      const s = String(raw)
+      if (s === cur || s.replace(/^session-/, '') === curShort) return true
+    }
+    return false
+  }
+
+  // ── 角色舱（React.memo 隔离，单节点悬停不重绘整组 SVG） ──
+  const HivePod = memo(function HivePod({
+    node, p, modeKey, uid, motion, hideLabels, telemetryOn, telemetryLoaded, telemetryStat,
+    useGl, focused, dimmed, isCurrent, onHover, onOpenSession,
+  }) {
+    // PR #2 修复：未显式声明活跃状态的节点默认显示「待命」（idle），不误报「工作中」
+    const status = node.isUser ? 'user' : (node.failed ? 'failed' : (node.activeStatus || 'idle'))
+    const statusText = HIVE_STATUS_TEXT[status] || '待命'
     const size = Math.round(p.pod * 0.62)
     const mark = node.shape ? characterMarkupOf(node.shape, size) : null
     const glyph = mark
       ? h('svg', {
         width: size, height: size, viewBox: '-50 -50 100 100', 'aria-hidden': 'true', focusable: 'false',
-        // 尺寸写进 style：宿主里的全局 svg 规则可能压掉 width/height 属性
         style: { width: size, height: size, display: 'block', flex: '0 0 auto' },
       },
         renderCharacter(h, {
           def: mark.def, id: mark.id, r: 50, color: node.color,
-          uid: ctx.uid + '-' + node.id, status,
-          reducedMotion: !ctx.motion, active: true, seed: node.name, nodeKey: node.id,
+          uid: uid + '-' + node.id, status,
+          reducedMotion: !motion, active: true, seed: node.name, nodeKey: node.id,
         }))
       : h('span', { className: 'dsb-pod__letter' }, String(node.name || '?').slice(0, 1))
     let inner
@@ -991,12 +1162,24 @@ function createBoardView(React) {
     } else {
       inner = h('span', { className: 'dsb-pod__char' }, glyph)
     }
-    const ring = h('svg', { className: 'dsb-pod__ring', viewBox: '0 0 100 100', 'aria-hidden': 'true', focusable: 'false' },
-      h('circle', { className: 'dsb-halo', cx: 50, cy: 50, r: 47 }),
-      h('circle', { className: 'dsb-tick', cx: 50, cy: 50, r: 47 }),
-      node.coord ? h('circle', { className: 'dsb-gold', cx: 50, cy: 50, r: 52 }) : null,
-      h('circle', { className: 'dsb-arc', cx: 50, cy: 50, r: 47 }))
-    const label = ctx.hideLabels && !node.coord
+    const ring = useGl
+      ? null
+      : h('svg', { className: 'dsb-pod__ring', viewBox: '0 0 100 100', 'aria-hidden': 'true', focusable: 'false' },
+        h('circle', { className: 'dsb-halo', cx: 50, cy: 50, r: 47 }),
+        h('circle', { className: 'dsb-tick', cx: 50, cy: 50, r: 47 }),
+        node.coord ? h('circle', { className: 'dsb-gold', cx: 50, cy: 50, r: 52 }) : null,
+        h('circle', { className: 'dsb-arc', cx: 50, cy: 50, r: 47 }))
+
+    const tel = telemetryOn && !node.isUser
+      ? telemetryTextOf(node, telemetryStat ? { [node.id]: telemetryStat } : null, telemetryLoaded)
+      : null
+    const telPill = tel
+      ? h('div', { className: 'dsb-pod__telemetry', 'data-dsbot-board-telemetry': '1' },
+        tel.modelText ? h('span', { className: 'dsb-pod__model', title: node.model || tel.modelText }, tel.modelText) : null,
+        tel.tokText ? h('span', { className: 'dsb-pod__tokens', title: 'Token 消耗 ' + tel.tokText }, tel.tokText) : null)
+      : null
+
+    const label = hideLabels && !node.coord && !telPill
       ? null
       : h('div', { className: 'dsb-pod__label' },
         h('div', { className: 'dsb-pod__name' },
@@ -1004,11 +1187,12 @@ function createBoardView(React) {
           h('span', { title: node.name }, node.name)),
         modeKey === 'crowd' || modeKey === 'strip'
           ? null
-          : h('div', { className: 'dsb-pod__meta' }, h('i'), statusText))
-    const labelW = Math.min(estimateLabelWidth(node), p.labelMax || 999)
-    // 名字文字的上限：主控要把「主控」冠标 + 间距让出来，否则传送带里会被压成 74px 截断
+          : h('div', { className: 'dsb-pod__meta' }, h('i'), statusText),
+        telPill)
+
+    const labelW = Math.min(estimateLabelWidth(node, 1, telemetryOn, telemetryStat ? { [node.id]: telemetryStat } : null), p.labelMax || 999)
     const nameMax = node.coord ? Math.max(40, Math.round(labelW - 33)) : (p.labelMax || 0)
-    // 头像动效错峰：按 id 散开，别让一整圈头像同步点头
+    const telMax = Math.max(58, Math.round(p.labelMax ? Math.min(148, p.labelMax + 8) : (node.coord ? 164 : 142)))
     let avaSeed = 0
     const seedText = String(node.id || node.name || '')
     for (let i = 0; i < seedText.length; i++) avaSeed = (avaSeed * 31 + seedText.charCodeAt(i)) >>> 0
@@ -1019,145 +1203,418 @@ function createBoardView(React) {
       '--dsb-tint': tintOf(node.color),
       '--dsb-shift': (p.nameShift || 0).toFixed(1) + 'px',
       '--dsb-name-max': nameMax ? nameMax + 'px' : undefined,
+      '--dsb-tel-max': telMax + 'px',
       '--dsb-label-w': labelW + 'px',
       '--dsb-ava-delay': (-((avaSeed % 30) / 10)).toFixed(1) + 's',
     }
-    const cls = 'dsb-pod dsb-pod--' + status + (node.coord ? ' dsb-pod--coord' : '') + (p.labelUp ? ' dsb-pod--up' : '')
-    const body = h('div', { className: 'dsb-pod__body' }, ring, inner)
+    const cls = 'dsb-pod dsb-pod--' + status
+      + (node.coord ? ' dsb-pod--coord' : '')
+      + (p.labelUp ? ' dsb-pod--up' : '')
+      + (focused ? ' dsb-pod--focused' : '')
+      + (dimmed ? ' dsb-pod--dimmed' : '')
+    const cornerBadge = status === 'approval'
+      ? h('span', { className: 'dsb-pod__badge dsb-pod__badge--approval', 'aria-hidden': 'true' }, '!')
+      : (status === 'failed'
+        ? h('span', { className: 'dsb-pod__badge dsb-pod__badge--failed', 'aria-hidden': 'true' }, '×')
+        : null)
+    const body = h('div', { className: 'dsb-pod__body' }, ring, inner, cornerBadge)
+
+    const titleParts = [node.name, statusText]
+    if (node.model) titleParts.push(node.model)
+    if (telemetryStat && telemetryStat.tokens > 0) titleParts.push(formatTokensShort(telemetryStat.tokens) + ' tok')
+    const fullTitle = titleParts.join(' · ')
+
     if (node.isUser) {
       return h('div', { key: node.id, className: cls + ' dsb-pod--static', style, 'aria-hidden': 'true' },
-        h('div', { className: 'dsb-pod__glow' }), body, label)
+        !useGl ? h('div', { className: 'dsb-pod__glow' }) : null,
+        body,
+        label)
     }
     return h('button', {
-      key: node.id,
       type: 'button',
       className: cls,
       style,
-      title: node.name + ' · ' + statusText,
-      'aria-label': '打开 ' + node.name + ' 的会话（' + statusText + '）',
-      onClick: () => { if (ctx.onOpenSession) ctx.onOpenSession({ botId: node.id, key: node.key, name: node.name }) },
+      title: fullTitle,
+      'data-current': isCurrent ? 'true' : undefined,
+      'aria-current': isCurrent ? 'page' : undefined,
+      'aria-label': '打开 ' + node.name + ' 的会话（' + statusText + (node.model ? '，模型 ' + node.model : '') + '）',
+      onMouseEnter: () => { if (onHover) onHover(node.id) },
+      onMouseLeave: () => { if (onHover) onHover(null) },
+      onFocus: () => { if (onHover) onHover(node.id) },
+      onBlur: () => { if (onHover) onHover(null) },
+      onKeyDown: (ev) => {
+        if (ev && ev.key === 'Escape') {
+          if (onHover) onHover(null)
+          if (ev.currentTarget && typeof ev.currentTarget.blur === 'function') ev.currentTarget.blur()
+        }
+      },
+      onClick: (ev) => {
+        if (onHover) onHover(null)
+        if (ev && ev.currentTarget && typeof ev.currentTarget.blur === 'function') ev.currentTarget.blur()
+        if (onOpenSession && !node.isUser) {
+          onOpenSession({
+            kind: 'bot',
+            botId: node.id,
+            sessionId: node.sessionId || node.id,
+            key: node.key,
+            name: node.name,
+          })
+        }
+      },
     },
-    h('div', { className: 'dsb-pod__glow' }),
-    status === 'waiting' ? h('div', { className: 'dsb-pod__pulse' }) : null,
+    !useGl ? h('div', { className: 'dsb-pod__glow' }) : null,
+    !useGl && (status === 'waiting' || status === 'approval') ? h('div', { className: 'dsb-pod__pulse' }) : null,
     body,
     label)
-  }
+  })
 
-  function stageElements(group, L, W, H, modeKey, ctx) {
-    const effMode = L.strip ? 'strip' : (L.hideMeta ? 'crowd' : modeKey)
-    const compact = effMode !== modeKey || modeKey === 'crowd'
-    const d = L.density == null ? 1 : L.density
-    const labelH = compact ? 16 : 28
-    const gap = compact ? 5 : 7
-    const pods = []
-    for (const node of group.nodes) {
-      const p = L.pos[node.id]
-      if (!p) continue
-      const sh = p.nameShift || 0
-      const half = Math.min(estimateLabelWidth(node), p.labelMax || 999) / 2
-      // 名字收起的卫星不占障碍物，光束不必再绕一块不存在的字；
-      // 绕行时给文字留 5px 呼吸：光束带辉光，贴着字边走还是会被看成压字
-      const pad = 5
-      const rect = ctx.hideLabels && !node.coord
-        ? null
-        : (p.labelUp
-          ? { x0: p.x - half - pad + sh, x1: p.x + half + pad + sh, y0: p.y - p.pod / 2 - gap - labelH - 2, y1: p.y - p.pod / 2 - 3 }
-          : { x0: p.x - half - pad + sh, x1: p.x + half + pad + sh, y0: p.y + p.pod / 2 + 3, y1: p.y + p.pod / 2 + gap + labelH + 2 })
-      pods.push({ id: node.id, x: p.x, y: p.y, pod: p.pod, rect })
+  // ── 悬停/聚焦详情浮卡 ──
+  function HiveInspector({ node, p, W, H, edges, nodeById, telemetryStat, isCurrent }) {
+    if (!node || !p || node.isUser || W < 180 || H < 120) return null
+    const status = node.failed ? 'failed' : (node.activeStatus || 'idle')
+    const statusText = HIVE_STATUS_TEXT[status] || '待命'
+    const tipW = Math.min(218, Math.max(156, W - 16))
+    const estH = 158
+    const rightX = p.x + p.pod / 2 + 16
+    const leftX = p.x - p.pod / 2 - 16 - tipW
+    const rightFits = rightX + tipW <= W - 8
+    const leftFits = leftX >= 8
+    let left
+    let top
+    if (rightFits && (!leftFits || p.x <= W * 0.54)) {
+      left = rightX
+      top = Math.max(8, Math.min(H - estH - 8, p.y - estH * 0.52))
+    } else if (leftFits) {
+      left = leftX
+      top = Math.max(8, Math.min(H - estH - 8, p.y - estH * 0.52))
+    } else {
+      // 水平居中的节点（如顶/中/底节点）：自动放到舱体正下方或正上方，彻底避免回弹盖住被悬停节点
+      left = Math.max(8, Math.min(W - tipW - 8, p.x - tipW / 2))
+      const belowTop = p.y + p.pod / 2 + (p.labelUp ? 14 : 58)
+      const aboveTop = p.y - p.pod / 2 - (p.labelUp ? 58 : 14) - estH
+      if (p.y < H * 0.52 && belowTop + estH <= H - 8) top = belowTop
+      else if (aboveTop >= 8) top = aboveTop
+      else top = Math.max(8, Math.min(H - estH - 8, p.y < H * 0.5 ? belowTop : aboveTop))
     }
-    const filterId = 'dsb-soft-' + ctx.uid
-    const beams = []
-    edgesOf(group).forEach((edge, i) => {
-      const a = L.pos[edge.from]
-      const b = L.pos[edge.to]
-      if (!a || !b) return
-      const route = routeBeam(
-        { id: edge.from, x: a.x, y: a.y, pod: a.pod, isCenter: a.isCenter },
-        { id: edge.to, x: b.x, y: b.y, pod: b.pod, isCenter: b.isCenter },
-        L, pods, W, H,
-      )
-      beams.push(h(Fragment, { key: edge.from + '>' + edge.to + ':' + edge.kind + ':' + i },
-        beamElements(edge, route, ctx.uid + '-' + i, ctx.motion, filterId)))
-    })
-    const orbit = !L.strip && (L.ringCount > 2 || (modeKey === 'solo' && L.ringCount > 0))
-      ? h('ellipse', { key: 'orbit', className: 'dsb-orbit', cx: L.center.x.toFixed(1), cy: L.center.y.toFixed(1), rx: L.rx.toFixed(1), ry: L.ry.toFixed(1) })
-      : null
-    const svg = h('svg', {
-      key: 'beams', className: 'dsb-beams', viewBox: '0 0 ' + W + ' ' + H,
-      'aria-hidden': 'true', focusable: 'false',
+
+    const outgoing = []
+    const incoming = []
+    for (const e of edges) {
+      if (e.from === node.id) {
+        const target = nodeById[e.to]
+        if (target) outgoing.push((e.kind === 'wait' ? '等 ' : '→ ') + target.name)
+      } else if (e.to === node.id) {
+        const src = nodeById[e.from]
+        if (src) incoming.push((e.kind === 'wait' ? '被等 ← ' : '← ') + src.name)
+      }
+    }
+    const relLine = outgoing.concat(incoming).slice(0, 3).join(' · ')
+    const elapsed = node.since != null ? formatElapsed(node.since) : ''
+    const hasTok = telemetryStat && telemetryStat.tokens > 0
+    const modelLine = node.model || node.modelShort || ''
+    const providerSuffix = node.providerName && !modelLine.includes(node.providerName) ? ' · ' + node.providerName : ''
+
+    return h('div', {
+      className: 'dsb-inspector',
+      'data-dsbot-board-inspector': node.id,
+      style: { left: Math.round(left) + 'px', top: Math.round(top) + 'px', width: Math.round(tipW) + 'px' },
+      'aria-hidden': 'true',
     },
-    h('defs', null,
-      h('filter', { id: filterId, x: '-40%', y: '-40%', width: '180%', height: '180%' },
-        h('feGaussianBlur', { stdDeviation: 3.2, result: 'b' }),
-        h('feMerge', null, h('feMergeNode', { in: 'b' }), h('feMergeNode', { in: 'SourceGraphic' })))),
-    orbit,
-    beams)
-    return [svg].concat(group.nodes.map((node) => {
-      const p = L.pos[node.id]
-      return p ? podElement(node, p, effMode, ctx) : null
-    }))
+    h('div', { className: 'dsb-inspector__head' },
+      h('span', { className: 'dsb-inspector__name' }, node.name),
+      h('span', { className: 'dsb-inspector__badge', 'data-status': status }, statusText)),
+    modelLine
+      ? h('div', { className: 'dsb-inspector__row' },
+        h('span', { className: 'dsb-inspector__k' }, '模型'),
+        h('span', { className: 'dsb-inspector__v' }, modelLine + providerSuffix))
+      : null,
+    hasTok
+      ? h('div', { className: 'dsb-inspector__row' },
+        h('span', { className: 'dsb-inspector__k' }, '今日 Token'),
+        h('span', { className: 'dsb-inspector__v dsb-inspector__v--tok' },
+          formatTokensShort(telemetryStat.tokens)
+          + (telemetryStat.cacheHitPct > 0 ? ' · 缓存 ' + telemetryStat.cacheHitPct + '%' : '')))
+      : null,
+    hasTok && (telemetryStat.input > 0 || telemetryStat.output > 0)
+      ? h('div', { className: 'dsb-inspector__row' },
+        h('span', { className: 'dsb-inspector__k' }, '入 / 出'),
+        h('span', { className: 'dsb-inspector__v' },
+          formatTokensShort(telemetryStat.input + telemetryStat.cacheRead) + ' / ' + formatTokensShort(telemetryStat.output)
+          + (telemetryStat.contextPct != null ? ' · 上下文 ' + telemetryStat.contextPct + '%' : '')))
+      : null,
+    node.approval
+      ? h('div', { className: 'dsb-inspector__row' },
+        h('span', { className: 'dsb-inspector__k' }, '待确认'),
+        h('span', { className: 'dsb-inspector__v' },
+          (node.approval.tool ? node.approval.tool + (node.approval.text ? ' · ' : '') : '') + (node.approval.text || '需要用户批准')))
+      : (node.tool || node.note
+        ? h('div', { className: 'dsb-inspector__row' },
+          h('span', { className: 'dsb-inspector__k' }, node.tool ? '工具' : '当前'),
+          h('span', { className: 'dsb-inspector__v' }, node.tool || node.note))
+        : null),
+    relLine ? h('div', { className: 'dsb-inspector__rel' }, relLine) : null,
+    h('div', { className: 'dsb-inspector__hint' },
+      h('span', null, elapsed ? '已运行 ' + elapsed : (node.engine ? '引擎 ' + node.engine : '活跃节点')),
+      h('span', null, status === 'approval'
+        ? (isCurrent ? '当前会话 · 请确认' : '点击前往确认 ↗')
+        : (isCurrent ? '当前会话' : '点击进会话 ↗'))))
   }
 
-  // ── 组件：任务卡 ──
-  function HiveCard({ group, index, stageW, availH, budget, fill, modeKey, density, motion, onOpenSession, instanceId }) {
+  // ── 组件：任务卡（布局与光束全 memo，悬停只刷新轻量焦点状态） ──
+  function HiveCard({
+    group, index, stageW, availH, budget, fill, modeKey, density, motion,
+    themeName, telemetryOn, telemetryLoaded, telemetryByBot, currentSessionId, onOpenSession, instanceId, naturalFromParent,
+  }) {
+    const layoutOpts = useMemo(
+      () => (telemetryOn ? { showTelemetry: true, telemetryByBot } : null),
+      [telemetryOn, telemetryByBot],
+    )
     const natural = useMemo(
-      () => (stageW ? layoutHive(group.nodes, stageW, availH, modeKey, 0, density).height : 0),
-      [group, stageW, availH, modeKey, density],
+      () => (naturalFromParent != null
+        ? naturalFromParent
+        : (stageW ? layoutHive(group.nodes, stageW, availH, modeKey, 0, density, layoutOpts).height : 0)),
+      [naturalFromParent, group, stageW, availH, modeKey, density, layoutOpts],
     )
     const strip = !fill && budget != null && budget < natural + HIVE_HEAD_H
     const probe = useMemo(
-      () => (strip && stageW ? layoutStrip(group.nodes, stageW, 0, modeKey, density).height : natural),
-      [strip, group, stageW, modeKey, natural, density],
+      () => (strip && stageW ? layoutStrip(group.nodes, stageW, 0, modeKey, density, layoutOpts).height : natural),
+      [strip, group, stageW, modeKey, natural, density, layoutOpts],
     )
     const stageH = fill ? null : (strip ? Math.max(probe, budget - HIVE_HEAD_H) : natural)
+
     const [box, setBox] = useState(null)
+    const [hoveredId, setHoveredId] = useState(null)
     const ref = useRef(null)
+
+    // 用 ResizeObserver 替代无依赖 useLayoutEffect，彻底消灭每次渲染的同步回流
     useLayoutEffect(() => {
       const el = ref.current
-      if (!el) return
-      const w = Math.round(el.clientWidth)
-      const hgt = Math.round(el.clientHeight)
-      if (hgt <= 0) return
-      setBox((prev) => (prev && Math.abs(prev.w - w) <= 1 && Math.abs(prev.h - hgt) <= 1 ? prev : { w, h: hgt }))
-    })
+      if (!el) return undefined
+      const measure = () => {
+        const w = Math.round(el.clientWidth)
+        const hgt = Math.round(el.clientHeight)
+        if (hgt <= 0) return
+        setBox((prev) => (prev && Math.abs(prev.w - w) <= 1 && Math.abs(prev.h - hgt) <= 1 ? prev : { w, h: hgt }))
+      }
+      measure()
+      if (typeof ResizeObserver === 'undefined') return undefined
+      const ro = new ResizeObserver(measure)
+      ro.observe(el)
+      return () => ro.disconnect()
+    }, [])
+
     const W = box ? box.w : stageW
     const H = box ? box.h : (stageH || availH)
+
     const L = useMemo(
-      () => (W ? (strip ? layoutStrip(group.nodes, W, H, modeKey, density) : layoutHive(group.nodes, W, availH, modeKey, H, density)) : null),
-      [group, W, H, availH, modeKey, strip, density],
+      () => (W
+        ? (strip
+          ? layoutStrip(group.nodes, W, H, modeKey, density, layoutOpts)
+          : layoutHive(group.nodes, W, availH, modeKey, H, density, layoutOpts))
+        : null),
+      [group, W, H, availH, modeKey, strip, density, layoutOpts],
     )
-    if (!L) return null
+
+    const edges = useMemo(() => edgesOf(group), [group])
+
+    const effMode = L ? (L.strip ? 'strip' : (L.hideMeta ? 'crowd' : modeKey)) : modeKey
+
+    const routes = useMemo(() => {
+      if (!L || !W || !H) return []
+      const compact = effMode !== modeKey || modeKey === 'crowd'
+      const baseLabelH = compact ? 16 : 28
+      const gap = compact ? 5 : 7
+      const pods = []
+      for (const node of group.nodes) {
+        const p = L.pos[node.id]
+        if (!p) continue
+        const sh = p.nameShift || 0
+        const hasTel = telemetryOn && !node.isUser && !!telemetryTextOf(node, telemetryByBot)
+        const labelH = baseLabelH + (hasTel ? TELEMETRY_PILL_H : 0)
+        const half = Math.min(estimateLabelWidth(node, 1, telemetryOn, telemetryByBot), p.labelMax || 999) / 2
+        const pad = 5
+        const rect = L.hideLabels && !node.coord && !hasTel
+          ? null
+          : (p.labelUp
+            ? { x0: p.x - half - pad + sh, x1: p.x + half + pad + sh, y0: p.y - p.pod / 2 - gap - labelH - 2, y1: p.y - p.pod / 2 - 3 }
+            : { x0: p.x - half - pad + sh, x1: p.x + half + pad + sh, y0: p.y + p.pod / 2 + 3, y1: p.y + p.pod / 2 + gap + labelH + 2 })
+        pods.push({ id: node.id, x: p.x, y: p.y, pod: p.pod, rect })
+      }
+      const out = []
+      edges.forEach((edge) => {
+        const a = L.pos[edge.from]
+        const b = L.pos[edge.to]
+        if (!a || !b) return
+        const route = routeBeam(
+          { id: edge.from, x: a.x, y: a.y, pod: a.pod, isCenter: a.isCenter },
+          { id: edge.to, x: b.x, y: b.y, pod: b.pod, isCenter: b.isCenter },
+          L, pods, W, H,
+        )
+        out.push({ from: edge.from, to: edge.to, kind: edge.kind, route })
+      })
+      return out
+    }, [group, L, W, H, effMode, modeKey, edges, telemetryOn, telemetryByBot])
+
+    const nodeById = useMemo(() => {
+      const map = {}
+      for (const n of group.nodes) map[n.id] = n
+      return map
+    }, [group])
+
+    const activeHoverId = hoveredId && nodeById[hoveredId] ? hoveredId : null
+
+    const connectedSet = useMemo(() => {
+      if (!activeHoverId) return null
+      const set = { [activeHoverId]: 1 }
+      for (const e of edges) {
+        if (e.from === activeHoverId) set[e.to] = 1
+        if (e.to === activeHoverId) set[e.from] = 1
+      }
+      return set
+    }, [activeHoverId, edges])
+
     const coord = group.nodes.find((n) => n.coord) || group.nodes[0]
+    const cardTint = tintOf(coord && coord.color)
+    const dark = themeName !== 'light'
+
+    const glScene = useMemo(() => {
+      if (!L || !W || !H) return null
+      const showOrbit = !L.strip && (L.ringCount > 2 || (modeKey === 'solo' && L.ringCount > 0))
+      return {
+        width: W,
+        height: H,
+        dark,
+        motion,
+        cardTint,
+        orbit: showOrbit ? { cx: L.center.x, cy: L.center.y, rx: L.rx, ry: L.ry } : null,
+        corridor: L.strip && L.corridor != null ? L.corridor : null,
+        pods: group.nodes.map((node) => {
+          const p = L.pos[node.id]
+          if (!p) return null
+          const status = node.isUser ? 'user' : (node.failed ? 'failed' : (node.activeStatus || 'idle'))
+          return {
+            id: node.id,
+            x: p.x,
+            y: p.y,
+            pod: p.pod,
+            tint: tintOf(node.color),
+            status,
+            coord: !!node.coord,
+            focused: activeHoverId === node.id,
+            dimmed: !!(connectedSet && !connectedSet[node.id]),
+          }
+        }).filter(Boolean),
+        beams: routes.map((item) => {
+          const rel = !!(activeHoverId && (item.from === activeHoverId || item.to === activeHoverId))
+          return {
+            from: item.from,
+            to: item.to,
+            kind: item.kind,
+            route: item.route,
+            focused: rel,
+            dimmed: !!(activeHoverId && !rel),
+          }
+        }),
+      }
+    }, [L, W, H, dark, motion, cardTint, modeKey, group, routes, activeHoverId, connectedSet])
+
+    if (!L) return null
     const botCount = group.nodes.filter((n) => !n.isUser).length
     const waitCount = group.nodes.filter((n) => n.activeStatus === 'waiting').length
+    const approvalCount = group.nodes.filter((n) => n.activeStatus === 'approval').length
+    const hasCurEdge = edges.some((e) => e.kind === 'cur')
+    const hasWaitEdge = edges.some((e) => e.kind === 'wait')
+    const showLegend = W >= 320 && (hasCurEdge || hasWaitEdge)
+    const hoveredNode = activeHoverId ? nodeById[activeHoverId] : null
+    const uid = instanceId + 'dsb' + index
+    const useGl = hasStageCanvas()
+    const canOpenRoom = !!(onOpenSession && group.roomId)
+
+    const denseCard = botCount >= 6 || strip || modeKey === 'crowd' || !!L.hideMeta
+
     return h('section', {
       className: 'dsb-task',
       'data-mode': strip ? 'strip' : (L.hideMeta ? 'crowd' : modeKey),
+      'data-dense': denseCard ? 'true' : undefined,
       'data-active-group': group.id,
-      style: { '--dsb-card-tint': tintOf(coord && coord.color) },
+      style: { '--dsb-card-tint': cardTint },
     },
     h('div', { className: 'dsb-task__head' },
       h('span', { className: 'dsb-task__dot' }),
-      h('span', { className: 'dsb-task__name', title: group.label }, group.label),
+      canOpenRoom
+        ? h('button', {
+          type: 'button',
+          className: 'dsb-task__name dsb-task__name--link',
+          'data-dsbot-board-open-room': group.roomId,
+          title: '打开群聊 · ' + group.label,
+          'aria-label': '打开群聊 ' + group.label,
+          onClick: () => onOpenSession({
+            kind: 'room',
+            roomId: group.roomId,
+            sessionId: group.roomSessionId || group.roomId,
+            key: group.roomId,
+            name: group.label,
+          }),
+        },
+        h('span', { className: 'dsb-task__name-text' }, group.label),
+        h('span', { className: 'dsb-task__jump', 'aria-hidden': 'true' }, '↗'))
+        : h('span', { className: 'dsb-task__name', title: group.label }, group.label),
+      showLegend
+        ? h('span', { className: 'dsb-task__legend', 'aria-hidden': 'true' },
+          hasCurEdge ? h('span', null, h('i', { className: 'dsb-leg-cur' }), '派活') : null,
+          hasWaitEdge ? h('span', null, h('i', { className: 'dsb-leg-wait' }), '等回执') : null)
+        : null,
       h('span', { className: 'dsb-task__stats' },
         h('b', null, String(botCount)), 'Bot',
-        waitCount ? h(Fragment, null, ' · ', h('b', { className: 'dsb-amber' }, String(waitCount)), '等待') : null)),
+        waitCount ? h(Fragment, null, ' · ', h('b', { className: 'dsb-amber' }, String(waitCount)), '等待') : null,
+        approvalCount ? h(Fragment, null, ' · ', h('b', { className: 'dsb-amber' }, String(approvalCount)), '待确认') : null)),
     h('div', {
       className: 'dsb-stage',
       ref,
-      // 舞台密度：名字块字号 / 冠标 / 标签间距跟着舱体一起缩
       style: Object.assign({ '--dsb-pk': String(density) }, stageH != null ? { height: stageH } : null),
     },
-      stageElements(group, L, W, H, strip ? 'strip' : modeKey, { motion, uid: instanceId + 'dsb' + index, density, hideLabels: !!L.hideLabels, onOpenSession })))
+      useGl
+        ? h(HiveGlStage, { scene: glScene })
+        : svgFallbackBeams(routes, L, W, H, strip ? 'strip' : modeKey, uid, motion),
+      group.nodes.map((node) => {
+        const p = L.pos[node.id]
+        if (!p) return null
+        return h(HivePod, {
+          key: node.id,
+          node,
+          p,
+          modeKey: effMode,
+          uid,
+          motion,
+          hideLabels: !!L.hideLabels,
+          telemetryOn,
+          telemetryLoaded,
+          telemetryStat: telemetryByBot ? telemetryByBot[node.id] : null,
+          useGl,
+          focused: activeHoverId === node.id,
+          dimmed: !!(connectedSet && !connectedSet[node.id]),
+          isCurrent: matchesSessionId(currentSessionId, node.id, node.sessionId),
+          onHover: setHoveredId,
+          onOpenSession,
+        })
+      }),
+      hoveredNode
+        ? h(HiveInspector, {
+          node: hoveredNode,
+          p: L.pos[hoveredNode.id],
+          W,
+          H,
+          edges,
+          nodeById,
+          telemetryStat: telemetryByBot ? telemetryByBot[hoveredNode.id] : null,
+          isCurrent: matchesSessionId(currentSessionId, hoveredNode.id, hoveredNode.sessionId),
+        })
+        : null))
   }
 
-  // ── 组件：画布（量宽高 → 算自然高度 → 放不下时按预算分给各卡） ──
-  function HiveCanvas({ groups, modeKey, motion, onOpenSession }) {
+  // ── 组件：画布（量宽高 → 算一次自然高度并透传给子卡，不再重复计算） ──
+  function HiveCanvas({ groups, modeKey, motion, themeName, telemetryOn, telemetryLoaded, telemetryByBot, currentSessionId, onOpenSession }) {
     const ref = useRef(null)
-    // SVG ids are document-global, and Starboard mounts several entries at once (chat
-    // header, composer, right sidebar). A per-instance prefix keeps every gradient and
-    // mask id distinct: a shared `dsb0` made the later board's url(#...) point at the
-    // first board's <defs>, so its character body never painted and only the eyes showed.
     const instanceId = useInstanceId()
     const [size, setSize] = useState({ w: 0, h: 0 })
     useLayoutEffect(() => {
@@ -1174,18 +1631,24 @@ function createBoardView(React) {
       ro.observe(el)
       return () => ro.disconnect()
     }, [])
+
     const cols = size.w >= 760 && groups.length > 1 ? 2 : 1
     const rows = Math.max(1, Math.ceil(groups.length / cols))
     const stageW = size.w ? Math.max(140, Math.floor((size.w - HIVE_PAD_X * 2 - HIVE_GAP * (cols - 1)) / cols) - 2) : 0
     const availH = size.h ? Math.max(120, Math.floor((size.h - HIVE_PAD_Y - HIVE_GAP * (rows - 1)) / rows) - HIVE_HEAD_H) : 0
-    // 舞台密度：窄侧栏里舱体 / 名字块 / 留白整体等比收紧，宽面板保持标准尺寸
     const density = stageW ? densityOf(modeKey, stageW) : 1
-    const naturals = useMemo(
-      () => (stageW ? groups.map((g) => layoutHive(g.nodes, stageW, availH, modeKey, 0, density).height + HIVE_HEAD_H) : []),
-      [groups, stageW, availH, modeKey, density],
+    const layoutOpts = useMemo(
+      () => (telemetryOn ? { showTelemetry: true, telemetryByBot } : null),
+      [telemetryOn, telemetryByBot],
     )
-    // 单任务 + 窄面板 + 星团远小于舞台：卡片贴着星团、垂直居中，别让一整块玻璃舱里只飘着两三颗舱体。
-    // （宽面板不启用：那里舱体还能按纵向富余放大一档，卡片铺满更气派。）
+    const naturalHeights = useMemo(
+      () => (stageW ? groups.map((g) => layoutHive(g.nodes, stageW, availH, modeKey, 0, density, layoutOpts).height) : []),
+      [groups, stageW, availH, modeKey, density, layoutOpts],
+    )
+    const naturals = useMemo(
+      () => naturalHeights.map((hgt) => hgt + HIVE_HEAD_H),
+      [naturalHeights],
+    )
     const compact = groups.length === 1 && density < 0.999 && !!size.h && naturals.length === 1 && naturals[0] < (size.h - HIVE_PAD_Y) * 0.62
     const fill = groups.length === 1 && !compact && singleTaskFills(naturals[0], size.h)
     const cardAvailH = compact ? Math.max(120, naturals[0] - HIVE_HEAD_H) : availH
@@ -1231,8 +1694,14 @@ function createBoardView(React) {
         modeKey,
         density,
         motion,
+        themeName,
+        telemetryOn,
+        telemetryLoaded,
+        telemetryByBot,
+        currentSessionId,
         onOpenSession,
         instanceId,
+        naturalFromParent: compact ? null : naturalHeights[i],
       }))
       : h(HiveEmpty))
   }
@@ -1247,11 +1716,15 @@ function createBoardView(React) {
   }
 
   // ── 组件：HUD / 页签 / 待机坞 ──
-  function HiveHud({ groups, botTotal, waiting, idleCount, stale, themeName, motionOn, onToggleTheme, onToggleMotion }) {
-    const working = Math.max(0, botTotal - waiting)
+  const HiveHud = memo(function HiveHud({
+    groups, botTotal, waiting, approvalCount, idleCount, stale, themeName, motionOn,
+    telemetryOn, teamTokens, onToggleTelemetry, onToggleTheme, onToggleMotion,
+  }) {
+    const waitAndApprove = waiting + (approvalCount || 0)
+    const working = Math.max(0, botTotal - waitAndApprove)
     return h('div', { className: 'dsb-hud' },
       h('div', { className: 'dsb-hud__brand' }, h(BrandGlyph, { size: 18 })),
-      h('div', null,
+      h('div', { style: { minWidth: 0 } },
         h('div', { className: 'dsb-hud__title' },
           'Starboard',
           h('span', {
@@ -1260,10 +1733,27 @@ function createBoardView(React) {
             title: stale ? '数据已陈旧，下一轮自动重试' : '数据已同步',
           })),
         h('div', { className: 'dsb-hud__sub', 'aria-live': 'polite', 'aria-atomic': 'true' },
-          h('b', null, String(groups)), ' 个任务 · ',
-          h('b', null, String(botTotal)), ' Bot 在岗',
-          waiting ? h(Fragment, null, ' · ', h('b', { className: 'dsb-amber' }, String(waiting)), ' 等待') : null)),
+          h('span', null, h('b', null, String(groups)), ' 个任务'),
+          h('span', null, '· ', h('b', null, String(botTotal)), ' Bot 在岗'),
+          waiting ? h('span', null, '· ', h('b', { className: 'dsb-amber' }, String(waiting)), ' 等待') : null,
+          approvalCount ? h('span', null, '· ', h('b', { className: 'dsb-amber' }, String(approvalCount)), ' 待确认') : null,
+          telemetryOn && teamTokens > 0
+            ? h('span', { className: 'dsb-hud__tok' }, '今日 ', h('b', { className: 'dsb-tok-sum' }, formatTokensShort(teamTokens)), ' tok')
+            : null)),
       h('div', { className: 'dsb-hud__actions' },
+        // Issue #4：放在日/夜切换前面，一键开启/关闭头像下方的 AI 模型与 Token 消耗显示
+        onToggleTelemetry
+          ? h('button', {
+            type: 'button',
+            className: 'dsb-hud__btn',
+            'data-dsbot-board-telemetry-btn': '1',
+            onClick: onToggleTelemetry,
+            title: telemetryOn ? '隐藏模型与 Token' : '显示模型与 Token',
+            'aria-label': telemetryOn ? '隐藏模型与 Token' : '显示模型与 Token',
+            'aria-pressed': telemetryOn ? 'true' : 'false',
+            'data-active': telemetryOn ? 'true' : 'false',
+          }, h(HudIcon, { name: 'telemetry', size: 15 }))
+          : null,
         h('button', {
           type: 'button', className: 'dsb-hud__btn', onClick: onToggleTheme,
           title: themeName === 'dark' ? '切换浅色' : '切换深色',
@@ -1278,11 +1768,11 @@ function createBoardView(React) {
         }, h(HudIcon, { name: motionOn ? 'motion' : 'still', size: 15 }))),
       h('div', { className: 'dsb-hud__meter', 'aria-hidden': 'true' },
         working ? h('i', { className: 'dsb-m-work', style: { flex: working } }) : null,
-        waiting ? h('i', { className: 'dsb-m-wait', style: { flex: waiting } }) : null,
+        waitAndApprove ? h('i', { className: 'dsb-m-wait', style: { flex: waitAndApprove } }) : null,
         h('i', { className: 'dsb-m-idle', style: { flex: Math.max(1, idleCount) } })))
-  }
+  })
 
-  function HiveTabs({ options, scope, onSelect }) {
+  const HiveTabs = memo(function HiveTabs({ options, scope, onSelect }) {
     return h('div', { className: 'dsb-tabs', role: 'group', 'aria-label': '按活跃任务筛选' },
       h('button', {
         type: 'button', className: 'dsb-tab', onClick: () => onSelect('all'),
@@ -1295,29 +1785,39 @@ function createBoardView(React) {
         title: item.label,
         style: { '--dsb-tint': item.tint || '124,141,255' },
       }, h('i'), item.label)))
-  }
+  })
 
-  function HiveDock({ bots, motion, density, onOpenSession }) {
-    // 待机坞跟着面板密度缩：窄侧栏里头像与格子一起变小（默认 30px 格子 / 18px 头像）
+  const HiveDock = memo(function HiveDock({ bots, motion, density, telemetryOn, telemetryByBot, currentSessionId, onOpenSession }) {
+    const [hoveredBotId, setHoveredBotId] = useState(null)
     const d = density == null ? 1 : density
     const glyphSize = Math.round(18 * d)
     const boxSize = Math.round(20 * d)
+    const hoveredBot = hoveredBotId ? bots.find((b) => b.id === hoveredBotId) : null
+    const hoveredStat = hoveredBot && telemetryByBot ? telemetryByBot[hoveredBot.id] : null
+
     return h('div', { className: 'dsb-dock', 'data-dsbot-board-dock': '' },
-      h('div', { className: 'dsb-dock__head' }, '待命 ', h('b', null, String(bots.length)), ' · 随时可派活'),
+      h('div', { className: 'dsb-dock__head' },
+        h('span', null, '待命 ', h('b', null, String(bots.length)), hoveredBot ? '' : ' · 随时可派活'),
+        hoveredBot
+          ? h('span', { className: 'dsb-dock__probe' },
+            hoveredBot.name,
+            hoveredBot.modelShort ? ' · ' + hoveredBot.modelShort : '',
+            hoveredStat && hoveredStat.tokens > 0
+              ? h(Fragment, null, ' · ', h('span', { className: 'dsb-tok-sum' }, formatTokensShort(hoveredStat.tokens) + ' tok'))
+              : '')
+          : null),
       h('div', { className: 'dsb-dock__row' }, bots.map((bot, i) => {
         const avatar = bot.avatar || {}
         const mark = avatar.shape ? characterMarkupOf(avatar.shape, glyphSize) : null
         const glyph = mark
           ? h('svg', {
             width: glyphSize, height: glyphSize, viewBox: '-50 -50 100 100', 'aria-hidden': 'true', focusable: 'false',
-            // 尺寸写进 style：宿主里有 button > svg 之类的全局规则，只带 width/height 属性会被压成几像素
             style: { width: glyphSize, height: glyphSize, display: 'block', flex: '0 0 auto' },
           },
             renderCharacter(h, {
               def: mark.def, id: mark.id, r: 50, color: bot.color,
-              uid: 'dsbdock' + i, status: 'idle', reducedMotion: !motion, active: false,
-              blinkDelay: -((i * 0.73) % 3.1), seed: bot.name, nodeKey: bot.id,
-              // 待机坞 18px 走极简：纯色身体，不建渐变/遮罩，宿主里 url(#id) 偶发失效时不会只剩眼睛
+              uid: 'dsbdock' + i, status: 'idle', reducedMotion: true, active: false,
+              seed: bot.name, nodeKey: bot.id,
               simple: true,
             }))
           : h('span', { className: 'dsb-dock__letter' }, String(bot.name || '?').slice(0, 1))
@@ -1329,16 +1829,36 @@ function createBoardView(React) {
             fallback: glyph,
           })
           : glyph
+        const stat = telemetryByBot ? telemetryByBot[bot.id] : null
+        const isCurrent = matchesSessionId(currentSessionId, bot.id, bot.sessionId)
+        const titleParts = [bot.name, '待命']
+        if (bot.model) titleParts.push(bot.model)
+        if (telemetryOn && stat && stat.tokens > 0) titleParts.push('今日 ' + formatTokensShort(stat.tokens) + ' tok')
         return h('button', {
           key: bot.id,
           type: 'button',
-          className: 'dsb-dock__item',
-          title: bot.name,
+          className: 'dsb-dock__item' + (isCurrent ? ' dsb-dock__item--current' : ''),
+          'aria-current': isCurrent ? 'page' : undefined,
+          title: titleParts.join(' · '),
           'aria-label': '打开 ' + bot.name + ' 的会话',
-          onClick: () => { if (onOpenSession) onOpenSession({ botId: bot.id, key: bot.id, name: bot.name }) },
+          onMouseEnter: () => setHoveredBotId(bot.id),
+          onMouseLeave: () => setHoveredBotId((prev) => (prev === bot.id ? null : prev)),
+          onFocus: () => setHoveredBotId(bot.id),
+          onBlur: () => setHoveredBotId((prev) => (prev === bot.id ? null : prev)),
+          onClick: () => {
+            if (onOpenSession) {
+              onOpenSession({
+                kind: 'bot',
+                botId: bot.id,
+                sessionId: bot.sessionId || bot.id,
+                key: bot.id,
+                name: bot.name,
+              })
+            }
+          },
         }, h('span', { className: 'dsb-dock__glyph' }, inner))
       })))
-  }
+  })
 
   function HiveSkeleton() {
     return h('div', { className: 'dsb-skeleton', 'data-dsbot-board-skeleton': '' },
@@ -1361,62 +1881,121 @@ function createBoardView(React) {
           h(HudIcon, { name: 'refresh', size: 14 }), '重试')))
   }
 
+  function isDomNodeHidden(el) {
+    if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return false
+    if (typeof el.getBoundingClientRect === 'function') {
+      const r = el.getBoundingClientRect()
+      if (r.width > 0 || r.height > 0) return false
+    }
+    let cur = el
+    while (cur && cur.nodeType === 1) {
+      if (cur.hidden) return true
+      const cs = window.getComputedStyle(cur)
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return true
+      cur = cur.parentElement
+    }
+    return false
+  }
+
   // ── 根组件 ──
   function BoardView(props) {
     const {
-      phase, message, board, bots, failed, lastChecked, lastUpdated,
+      active, phase, message, board, bots, models, defaultModel, failed, privateUnavailable, lastChecked, lastUpdated, getLastChecked,
       themeName, themeVars, onToggleTheme, motionOn, onToggleMotion,
-      scope, onSelectScope, onRetry, onOpenSession,
+      telemetryOn, onToggleTelemetry, telemetry, currentSessionId,
+      scope, onSelectScope, onRetry, onOpenSession, onDomVisibleChange,
     } = props
     const vars = Object.assign({}, HIVE_VARS[themeName] || HIVE_VARS.dark, themeVars || {})
-    // 面板宽度 → 外围 chrome 密度：侧栏拖窄时 HUD / 页签 / 待机坞 / 卡片圆角一起收紧
     const rootRef = useRef(null)
     const [panelW, setPanelW] = useState(0)
     useLayoutEffect(() => {
       const el = rootRef.current
       if (!el) return undefined
+      let lastVisible = null
+      const reportVis = () => {
+        if (typeof onDomVisibleChange !== 'function') return
+        const vis = !isDomNodeHidden(el)
+        if (vis !== lastVisible) {
+          lastVisible = vis
+          onDomVisibleChange(vis)
+        }
+      }
       const measure = () => {
         const w = Math.round(el.clientWidth)
         setPanelW((prev) => (prev === w ? prev : w))
+        reportVis()
       }
       measure()
-      if (typeof ResizeObserver === 'undefined') return undefined
-      const ro = new ResizeObserver(measure)
-      ro.observe(el)
-      return () => ro.disconnect()
-    }, [])
+      const cleanups = []
+      if (typeof ResizeObserver !== 'undefined') {
+        const ro = new ResizeObserver(measure)
+        ro.observe(el)
+        cleanups.push(() => ro.disconnect())
+      }
+      if (typeof IntersectionObserver !== 'undefined') {
+        const io = new IntersectionObserver(() => reportVis(), { threshold: 0 })
+        io.observe(el)
+        cleanups.push(() => io.disconnect())
+      }
+      return () => { for (const fn of cleanups) fn() }
+    }, [onDomVisibleChange])
+
     const chromeK = chromeDensityOf(panelW)
     const reduced = useMemo(() => {
       try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) } catch (error) { return false }
     }, [])
-    const motion = motionOn !== false && !reduced
+    // 当面板切到其他标签页或隐藏时（keepMounted），同步暂停 WebGL 渲染与 CSS 动效，确保后台 0% CPU/GPU
+    const motion = motionOn !== false && !reduced && active !== false
+    const showTelemetry = telemetryOn === true
+    const telemetryLoaded = !!(telemetry && telemetry.loaded === true)
+    const telemetryByBot = telemetry && telemetry.byBot ? telemetry.byBot : null
+    const teamTokens = telemetry && typeof telemetry.teamTotal === 'number' ? telemetry.teamTotal : 0
     const groups = (board && board.groups) || []
     const visible = scope === 'all' ? groups : groups.filter((g) => g.id === scope)
     const modeKey = visible.length >= 3 ? 'crowd' : visible.length === 2 ? 'duo' : 'solo'
+
+    const catalogMap = useMemo(() => {
+      const map = new Map()
+      for (const entry of (Array.isArray(models) ? models : [])) {
+        if (!entry || typeof entry !== 'object') continue
+        if (entry.ref) map.set(String(entry.ref), entry)
+        if (entry.id && !map.has(String(entry.id))) map.set(String(entry.id), entry)
+      }
+      return map
+    }, [models])
+
     const activeIds = useMemo(() => {
       const set = {}
       for (const g of groups) for (const n of g.nodes) if (!n.isUser) set[n.id] = 1
       return set
     }, [groups])
+
     const idle = useMemo(() => {
       const list = (bots || []).filter((b) => !activeIds[b.id])
-      try {
-        // 待机坞头像也走 hostLookOf：必须和宿主会话列表、和舱体里那只完全是同一个角色。
-        return list.map((b) => {
-          const look = hostLookOf(b)
-          return { ...b, color: look.color, avatar: { ...(b.avatar || {}), shape: look.shape } }
-        })
-      } catch (error) {
-        return list
-      }
-    }, [bots, activeIds])
+      return list.map((b) => {
+        let look = null
+        try { look = hostLookOf(b) } catch (e) {}
+        const m = localModelInfo(b, catalogMap, defaultModel)
+        return {
+          ...b,
+          ...(look ? { color: look.color, avatar: { ...(b.avatar || {}), shape: look.shape } } : {}),
+          ...(m.name ? { model: m.name, modelShort: m.short, modelRef: m.ref, providerName: m.provider } : {}),
+        }
+      })
+    }, [bots, activeIds, catalogMap, defaultModel])
+
     const botTotal = board ? board.activeCount : 0
     const waiting = board ? board.waitingCount : 0
-    const stale = phase === 'ok' && (failed > 0 || Date.now() - (lastChecked || lastUpdated || 0) > 15000)
-    const tabOptions = groups.map((g) => {
+    const approvalCount = board && typeof board.approvalCount === 'number'
+      ? board.approvalCount
+      : groups.reduce((acc, g) => acc + g.nodes.filter((n) => n.activeStatus === 'approval').length, 0)
+    const liveChecked = typeof getLastChecked === 'function' ? getLastChecked() : 0
+    const freshAt = Math.max(lastChecked || 0, lastUpdated || 0, liveChecked || 0)
+    const stale = phase === 'ok' && (failed > 0 || (freshAt > 0 && Date.now() - freshAt > 15000))
+    const tabOptions = useMemo(() => groups.map((g) => {
       const coord = g.nodes.find((n) => n.coord) || g.nodes[0]
       return { id: g.id, label: g.label, tint: tintOf(coord && coord.color) }
-    })
+    }), [groups])
 
     let content
     if (phase === 'loading') {
@@ -1424,7 +2003,17 @@ function createBoardView(React) {
     } else if (phase === 'error') {
       content = h(HiveError, { message, onRetry })
     } else {
-      content = h(HiveCanvas, { groups: visible, modeKey, motion, onOpenSession })
+      content = h(HiveCanvas, {
+        groups: visible,
+        modeKey,
+        motion,
+        themeName,
+        telemetryOn: showTelemetry,
+        telemetryLoaded,
+        telemetryByBot,
+        currentSessionId,
+        onOpenSession,
+      })
     }
 
     return h('div', {
@@ -1432,16 +2021,21 @@ function createBoardView(React) {
       ref: rootRef,
       style: Object.assign({}, vars, { '--dsb-k': String(chromeK) }),
       'data-dsbot-board-shell': '',
+      'data-telemetry': showTelemetry ? 'on' : 'off',
     },
     phase === 'ok'
       ? h(HiveHud, {
         groups: groups.length,
         botTotal,
         waiting,
+        approvalCount,
         idleCount: idle.length,
         stale,
         themeName,
         motionOn: motionOn !== false,
+        telemetryOn: showTelemetry,
+        teamTokens,
+        onToggleTelemetry,
         onToggleTheme,
         onToggleMotion,
       })
@@ -1453,15 +2047,23 @@ function createBoardView(React) {
       ? h('div', { className: 'dsb-banner', role: 'status' },
         h(HudIcon, { name: 'alert', size: 13 }), '部分空间读取失败，正在自动重试')
       : null,
+    phase === 'ok' && !failed && privateUnavailable && groups.some((g) => !g.roomId)
+      ? h('div', { className: 'dsb-banner', role: 'status', 'data-dsbot-board-private-warn': '1' },
+        h(HudIcon, { name: 'alert', size: 13 }), '私聊委派通道未启用（404）：请在 DS Bot 插件管理中确认 Starboard 数据插件已授权')
+      : null,
     content,
-    phase === 'ok' && idle.length ? h(HiveDock, { bots: idle, motion, density: chromeK, onOpenSession }) : null)
+    phase === 'ok' && idle.length
+      ? h(HiveDock, { bots: idle, motion, density: chromeK, telemetryOn: showTelemetry, telemetryByBot, currentSessionId, onOpenSession })
+      : null)
   }
 
-  // 供回归测试直接驱动纯布局/布线函数（不依赖 DOM）
+  // 供回归测试直接驱动纯布局/布线/状态与几何函数（不依赖 DOM）
   BoardView.__hive = {
-    HIVE_MODES, naturalWidthOf, densityOf, chromeDensityOf,
-    edgesOf, anglesFor, evenAngles, minSpacing, estimateLabelWidth,
+    HIVE_MODES, HIVE_STATUS_TEXT, naturalWidthOf, densityOf, chromeDensityOf,
+    edgesOf, anglesFor, evenAngles, minSpacing, estimateLabelWidth, telemetryTextOf, formatTokensShort,
     resolveLabels, layoutHive, layoutStrip, routeBeam, curveLength, pointAt, collides, singleTaskFills,
+    tessellateBezier: typeof tessellateBezier === 'function' ? tessellateBezier : null,
+    buildStageGeometry: typeof buildStageGeometry === 'function' ? buildStageGeometry : null,
   }
   return BoardView
 }
