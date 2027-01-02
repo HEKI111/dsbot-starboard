@@ -11,6 +11,7 @@ const checks = [
   ['新视图工厂已内联', has('createBoardView') && has('hiveStyleText')],
   ['星轨蜂巢样式已内联', has('.dsb-root') && has('dsb-pod') && has('dsb-orbit')],
   ['WebGL GPU 彗尾光束引擎已内联', has('BEAM_FS') && has('createSharedStageEngine') && has('HiveGlStage') && has('dsb-gl-canvas')],
+  ['热升级覆盖旧样式且画布带内联尺寸双保险', has('style.textContent !== nextCss') && has("width: '100%'") && has("height: '100%'")],
   ['零 SVG feGaussianBlur 软光栅瓶颈', !has("'feGaussianBlur'") && !has('"feGaussianBlur"')],
   ['零高开销 backdrop-filter 读回', !has('backdrop-filter:')],
   ['性能诊断探针已内联', has('__dsbotBoardPerf')],

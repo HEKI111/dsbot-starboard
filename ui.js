@@ -52,11 +52,11 @@ function BrandMark({ size = 18 }) {
 }
 
 // 入口按钮与页签标题跟随宿主变量；面板样式全部来自 board-view.js 的 hiveStyleText()。
+// 热升级（如 0.2.4 → 0.3.x 不重启 DSH）时，旧版本遗留的 <style id="dsbot-board-chrome-style">
+// 仍挂在 document.head 中，必须复用并覆盖其 textContent，绝不能因节点已存在而跳过更新。
 function ensureBoardChromeStyle() {
-  if (typeof document === 'undefined' || document.getElementById('dsbot-board-chrome-style')) return
-  const style = document.createElement('style')
-  style.id = 'dsbot-board-chrome-style'
-  style.textContent = [
+  if (typeof document === 'undefined') return
+  const nextCss = [
     hiveStyleText(),
     '.dsb-entry { background: transparent; color: var(--dsw-alias-text-secondary, rgba(20,20,20,.70)); transition: background-color .15s ease, color .15s ease, border-color .15s ease, transform .15s ease; }',
     '.dsb-entry:hover { background: var(--dsw-alias-surface-hover, rgba(119,119,119,.09)); color: var(--dsw-alias-text-primary, #141414); }',
@@ -65,7 +65,14 @@ function ensureBoardChromeStyle() {
     'html.dsbot-board-motion-off .dsb-entry { transition: none !important; }',
     '@media (prefers-reduced-motion: reduce) { .dsb-entry { transition: none !important; } }',
   ].join('\n')
-  document.head.appendChild(style)
+  let style = typeof document.getElementById === 'function' ? document.getElementById('dsbot-board-chrome-style') : null
+  if (!style) {
+    style = document.createElement('style')
+    style.id = 'dsbot-board-chrome-style'
+    const host = document.head || document.documentElement
+    if (host && typeof host.appendChild === 'function') host.appendChild(style)
+  }
+  if (style.textContent !== nextCss) style.textContent = nextCss
 }
 
 async function askState(args) {
@@ -580,6 +587,7 @@ function BoardBody({ active, themeName, onToggleTheme, themeVars, currentSession
 
 function NativeTabBody(props) {
   const [themeName, toggleTheme] = useBoardTheme()
+  React.useEffect(() => { ensureBoardChromeStyle() }, [])
   const visible = props && typeof props.visible === 'boolean' ? props.visible : true
   const currentSessionId = props && props.sessionId ? String(props.sessionId) : ''
   return React.createElement(BoardBody, { active: visible, themeName, currentSessionId, onToggleTheme: toggleTheme })

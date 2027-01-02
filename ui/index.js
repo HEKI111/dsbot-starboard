@@ -1881,13 +1881,12 @@ function hiveStyleText() {
     // ── 标签与模型/Token 遥测胶囊 ──
     '.dsb-pod__label { position: absolute; left: 0; top: calc(var(--dsb-pod) / 2 + 7px); transform: translateX(calc(-50% + var(--dsb-shift, 0px)));',
     '  display: flex; flex-direction: column; align-items: center; pointer-events: none; width: var(--dsb-label-w, max-content); }',
-    '.dsb-pod--up .dsb-pod__label { top: auto; bottom: calc(var(--dsb-pod) / 2 + 7px); flex-direction: column-reverse; }',
+    '.dsb-pod--up .dsb-pod__label { top: auto; bottom: calc(var(--dsb-pod) / 2 + 7px); }',
     '.dsb-pod__name { font-size: 12px; font-weight: 650; line-height: 1.15; text-align: center; max-width: var(--dsb-name-max, 112px); overflow: hidden;',
     '  text-shadow: var(--dsb-name-shadow); white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 5px; width: 100%; }',
     '.dsb-pod__name > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }',
     '.dsb-pod--coord .dsb-pod__name { max-width: 156px; }',
     '.dsb-pod__meta { margin-top: 2px; font-size: 10.5px; line-height: 1.1; color: var(--dsb-text-3); display: flex; align-items: center; gap: 4px; white-space: nowrap; }',
-    '.dsb-pod--up .dsb-pod__meta { margin-top: 0; margin-bottom: 2px; }',
     '.dsb-pod__meta i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }',
     '.dsb-pod--working .dsb-pod__meta { color: var(--dsb-accent-2); }',
     '.dsb-pod--thinking .dsb-pod__meta { color: var(--dsb-cyan); }',
@@ -1898,7 +1897,6 @@ function hiveStyleText() {
     '.dsb-pod__telemetry { margin-top: 3px; display: inline-flex; align-items: center; gap: 4px; max-width: var(--dsb-tel-max, 146px);',
     '  padding: 1.5px 6px; border-radius: 99px; background: var(--dsb-pill-bg); border: 1px solid var(--dsb-pill-border);',
     '  font-family: var(--dsb-mono); font-size: 10px; line-height: 1.25; white-space: nowrap; font-variant-numeric: tabular-nums; }',
-    '.dsb-pod--up .dsb-pod__telemetry { margin-top: 0; margin-bottom: 3px; }',
     '.dsb-pod__model { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dsb-pill-model); font-weight: 550; }',
     '.dsb-pod__tokens { flex: 0 0 auto; color: var(--dsb-pill-tok); font-weight: 650; }',
     '.dsb-pod__model + .dsb-pod__tokens { padding-left: 4px; border-left: 1px solid var(--dsb-hair); }',
@@ -2690,6 +2688,15 @@ function createBoardView(React) {
       className: 'dsb-gl-canvas',
       'data-dsbot-board-gl': '1',
       'aria-hidden': 'true',
+      style: {
+        position: 'absolute',
+        inset: 0,
+        width: '100%',
+        height: '100%',
+        display: 'block',
+        pointerEvents: 'none',
+        zIndex: 0,
+      },
     })
   })
 
@@ -4613,11 +4620,11 @@ function BrandMark({ size = 18 }) {
 }
 
 // 入口按钮与页签标题跟随宿主变量；面板样式全部来自 board-view.js 的 hiveStyleText()。
+// 热升级（如 0.2.4 → 0.3.x 不重启 DSH）时，旧版本遗留的 <style id="dsbot-board-chrome-style">
+// 仍挂在 document.head 中，必须复用并覆盖其 textContent，绝不能因节点已存在而跳过更新。
 function ensureBoardChromeStyle() {
-  if (typeof document === 'undefined' || document.getElementById('dsbot-board-chrome-style')) return
-  const style = document.createElement('style')
-  style.id = 'dsbot-board-chrome-style'
-  style.textContent = [
+  if (typeof document === 'undefined') return
+  const nextCss = [
     hiveStyleText(),
     '.dsb-entry { background: transparent; color: var(--dsw-alias-text-secondary, rgba(20,20,20,.70)); transition: background-color .15s ease, color .15s ease, border-color .15s ease, transform .15s ease; }',
     '.dsb-entry:hover { background: var(--dsw-alias-surface-hover, rgba(119,119,119,.09)); color: var(--dsw-alias-text-primary, #141414); }',
@@ -4626,7 +4633,14 @@ function ensureBoardChromeStyle() {
     'html.dsbot-board-motion-off .dsb-entry { transition: none !important; }',
     '@media (prefers-reduced-motion: reduce) { .dsb-entry { transition: none !important; } }',
   ].join('\n')
-  document.head.appendChild(style)
+  let style = typeof document.getElementById === 'function' ? document.getElementById('dsbot-board-chrome-style') : null
+  if (!style) {
+    style = document.createElement('style')
+    style.id = 'dsbot-board-chrome-style'
+    const host = document.head || document.documentElement
+    if (host && typeof host.appendChild === 'function') host.appendChild(style)
+  }
+  if (style.textContent !== nextCss) style.textContent = nextCss
 }
 
 async function askState(args) {
@@ -5141,6 +5155,7 @@ function BoardBody({ active, themeName, onToggleTheme, themeVars, currentSession
 
 function NativeTabBody(props) {
   const [themeName, toggleTheme] = useBoardTheme()
+  React.useEffect(() => { ensureBoardChromeStyle() }, [])
   const visible = props && typeof props.visible === 'boolean' ? props.visible : true
   const currentSessionId = props && props.sessionId ? String(props.sessionId) : ''
   return React.createElement(BoardBody, { active: visible, themeName, currentSessionId, onToggleTheme: toggleTheme })

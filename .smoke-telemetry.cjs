@@ -171,17 +171,21 @@ const fetchImpl = async (url, options) => {
   return { ok: true, json: async () => ({ ok: true, value: { items: [] } }) }
 }
 let queryButtons = []
+const staleStyleEl = { id: 'dsbot-board-chrome-style', textContent: '/* v0.2.4 stale css */ .dsb-root::before { opacity: .5; }' }
+const appendedStyles = []
 const docStub = {
   hidden: false,
   addEventListener() {},
   removeEventListener() {},
-  getElementById: () => null,
+  getElementById: (id) => (id === 'dsbot-board-chrome-style' ? staleStyleEl : null),
   createElement: () => ({ id: '', textContent: '' }),
-  head: { appendChild() {} },
+  head: { appendChild: (el) => appendedStyles.push(el) },
   querySelectorAll: () => queryButtons,
   documentElement: { getAttribute: () => null, classList: { contains: () => false, toggle() {}, remove() {} } },
   body: { hasAttribute: () => false },
 }
+const boardViewSrc = fs.readFileSync(path.join(__dirname, 'board-view.js'), 'utf8') + '\nreturn { hiveStyleText }'
+const realHiveStyleText = new Function(boardViewSrc)().hiveStyleText
 const factory = new Function('React', 'window', 'document', 'fetch', 'setInterval', 'clearInterval', 'createBoardView', 'hiveStyleText', ...dataNames, uiSource)
 const uiMod = factory(
   fakeReact,
@@ -191,7 +195,7 @@ const uiMod = factory(
   (cb) => { poll = cb; return 1 },
   () => {},
   () => () => null,
-  () => '',
+  realHiveStyleText,
   ...dataNames.map((n) => data[n]),
 )
 ;(async () => {
@@ -228,6 +232,12 @@ const uiMod = factory(
     slots: { inject() {}, register() { return () => {} } },
   }
   uiMod.boardPlugin.apply(fakeCtx)
+  check('热升级时覆盖已存在的旧版 <style id="dsbot-board-chrome-style">', appendedStyles.length === 0
+    && !staleStyleEl.textContent.includes('v0.2.4 stale css')
+    && staleStyleEl.textContent.includes('.dsb-gl-canvas')
+    && staleStyleEl.textContent.includes('.dsb-pod__telemetry')
+    && staleStyleEl.textContent.includes('.dsb-hud__tok')
+    && staleStyleEl.textContent.includes('.dsb-task__legend'))
   const openFn = uiMod.getOpenBotSession()
 
   let clickedBotBtn = 0

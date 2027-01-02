@@ -263,13 +263,12 @@ function hiveStyleText() {
     // ── 标签与模型/Token 遥测胶囊 ──
     '.dsb-pod__label { position: absolute; left: 0; top: calc(var(--dsb-pod) / 2 + 7px); transform: translateX(calc(-50% + var(--dsb-shift, 0px)));',
     '  display: flex; flex-direction: column; align-items: center; pointer-events: none; width: var(--dsb-label-w, max-content); }',
-    '.dsb-pod--up .dsb-pod__label { top: auto; bottom: calc(var(--dsb-pod) / 2 + 7px); flex-direction: column-reverse; }',
+    '.dsb-pod--up .dsb-pod__label { top: auto; bottom: calc(var(--dsb-pod) / 2 + 7px); }',
     '.dsb-pod__name { font-size: 12px; font-weight: 650; line-height: 1.15; text-align: center; max-width: var(--dsb-name-max, 112px); overflow: hidden;',
     '  text-shadow: var(--dsb-name-shadow); white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 5px; width: 100%; }',
     '.dsb-pod__name > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }',
     '.dsb-pod--coord .dsb-pod__name { max-width: 156px; }',
     '.dsb-pod__meta { margin-top: 2px; font-size: 10.5px; line-height: 1.1; color: var(--dsb-text-3); display: flex; align-items: center; gap: 4px; white-space: nowrap; }',
-    '.dsb-pod--up .dsb-pod__meta { margin-top: 0; margin-bottom: 2px; }',
     '.dsb-pod__meta i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }',
     '.dsb-pod--working .dsb-pod__meta { color: var(--dsb-accent-2); }',
     '.dsb-pod--thinking .dsb-pod__meta { color: var(--dsb-cyan); }',
@@ -280,7 +279,6 @@ function hiveStyleText() {
     '.dsb-pod__telemetry { margin-top: 3px; display: inline-flex; align-items: center; gap: 4px; max-width: var(--dsb-tel-max, 146px);',
     '  padding: 1.5px 6px; border-radius: 99px; background: var(--dsb-pill-bg); border: 1px solid var(--dsb-pill-border);',
     '  font-family: var(--dsb-mono); font-size: 10px; line-height: 1.25; white-space: nowrap; font-variant-numeric: tabular-nums; }',
-    '.dsb-pod--up .dsb-pod__telemetry { margin-top: 0; margin-bottom: 3px; }',
     '.dsb-pod__model { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dsb-pill-model); font-weight: 550; }',
     '.dsb-pod__tokens { flex: 0 0 auto; color: var(--dsb-pill-tok); font-weight: 650; }',
     '.dsb-pod__model + .dsb-pod__tokens { padding-left: 4px; border-left: 1px solid var(--dsb-hair); }',
@@ -1072,6 +1070,15 @@ function createBoardView(React) {
       className: 'dsb-gl-canvas',
       'data-dsbot-board-gl': '1',
       'aria-hidden': 'true',
+      style: {
+        position: 'absolute',
+        inset: 0,
+        width: '100%',
+        height: '100%',
+        display: 'block',
+        pointerEvents: 'none',
+        zIndex: 0,
+      },
     })
   })
 
